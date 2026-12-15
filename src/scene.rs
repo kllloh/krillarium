@@ -410,7 +410,7 @@ impl Scene {
     }
 
     fn swim(&self, k: &mut Krill, level: f32, gasping: bool, dt: f32, rng: &mut Rng) {
-        let free = |p: [f32; 3]| inside(p, 0.92) && self.land.h(p[0], p[1]) < p[2] - 3.0;
+        let free = |p: [f32; 3]| inside(p, 0.92) && p[2] < level - 3.2 && self.land.h(p[0], p[1]) < p[2] - 3.0;
         if !k.placed {
             for _ in 0..300 {
                 let (x, y) = (rng.range(0.0, SPAN), rng.range(0.0, SPAN));
@@ -424,14 +424,24 @@ impl Scene {
             return;
         }
         k.phase += dt * (5.0 + (k.vel[0].abs() + k.vel[1].abs()) * 0.3);
-        // Krill wander on a slow current, and rise to gasp when air is short.
+        // Each krill wanders at its own changing pace, with a dart now and then,
+        // and rises to gasp when air is short.
         let own = k.lifespan as f32;
-        let turn = noise(k.pos[0] * 0.018 + self.time * 0.05, k.pos[1] * 0.018 + k.phase * 0.004);
-        let a = (turn * 2.0 + own) * TAU;
-        let lift = if gasping { (level - 4.0 - k.pos[2]) * 1.2 } else { (noise(own * 9.0, self.time * 0.18) - 0.5) * 22.0 };
-        let want = [a.cos() * 9.0, a.sin() * 9.0, lift];
+        let pace = 23.0 + 18.0 * noise(own * 3.0, self.time * 0.25);
+        let dart = 1.0 + 2.2 * smooth(0.80, 0.90, noise(own * 5.0 + 40.0, self.time * 0.9));
+        let speed = pace * dart * if gasping { 0.5 } else { 1.0 };
+        let a = (noise(own * 7.0, self.time * 0.16) * 3.0 + own) * TAU;
+        let lift = if gasping { (level - 4.0 - k.pos[2]) * 1.2 } else { (noise(own * 9.0, self.time * 0.30) - 0.5) * 44.0 };
+        let mut want = [a.cos() * speed, a.sin() * speed, lift];
+        // Turn back towards open water before reaching the glass or the bank.
+        let ahead = [0, 1, 2].map(|i| k.pos[i] + k.vel[i] * 0.7);
+        if !free(ahead) {
+            let home = [146.0 + 24.0 * a.sin() - k.pos[0], 136.0 + 24.0 * a.cos() - k.pos[1]];
+            let far = home[0].hypot(home[1]).max(1.0);
+            want = [home[0] / far * speed, home[1] / far * speed, (level - 18.0 - k.pos[2]) * 0.8];
+        }
         for i in 0..3 {
-            k.vel[i] += (want[i] - k.vel[i]) * (dt * 1.5).min(1.0);
+            k.vel[i] += (want[i] - k.vel[i]) * (dt * 2.6).min(1.0);
         }
         for i in 0..3 {
             let mut p = k.pos;
@@ -440,6 +450,14 @@ impl Scene {
                 k.pos = p;
             } else {
                 k.vel[i] *= -0.8;
+            }
+        }
+        // Left in the shallows by a falling pond: wriggle back to deeper water.
+        if !free(k.pos) {
+            let home = [146.0 - k.pos[0], 136.0 - k.pos[1]];
+            let far = home[0].hypot(home[1]).max(1.0);
+            for i in 0..2 {
+                k.pos[i] += home[i] / far * 22.0 * dt;
             }
         }
         // The pond may have dropped; sink with it rather than sit in the air.
@@ -546,7 +564,7 @@ impl Scene {
         // Krill breathe out, and leave a string of bubbles when they dart.
         for i in 0..sim.krill.len() {
             let k = &sim.krill[i];
-            let fast = (k.vel[0].hypot(k.vel[1]) - 16.0).max(0.0);
+            let fast = (k.vel[0].hypot(k.vel[1]) - 45.0).max(0.0);
             if k.placed && self.rng.f() < dt * (0.05 + fast * 0.5) {
                 let at = to_globe(k.pos);
                 self.bubble(at);
@@ -912,6 +930,30 @@ mod tests {
                 }
             }
             assert!(seen > 0);
+        }
+    }
+
+    #[test]
+    fn krill_travel_about_the_pond() {
+        for seed in 0..4 {
+            let mut sim = Sim::new(seed);
+            let mut sc = Scene::new(seed);
+            sc.animate(&mut sim, 1.0 / 60.0, 1.0);
+            let mut far = vec![0.0f32; sim.krill.len()];
+            let mut reach = far.clone();
+            let start: Vec<_> = sim.krill.iter().map(|k| k.pos).collect();
+            for _ in 0..1200 {
+                let was: Vec<_> = sim.krill.iter().map(|k| k.pos).collect();
+                sc.animate(&mut sim, 1.0 / 60.0, 1.0);
+                for (i, k) in sim.krill.iter().enumerate() {
+                    far[i] += (k.pos[0] - was[i][0]).hypot(k.pos[1] - was[i][1]);
+                    reach[i] = reach[i].max((k.pos[0] - start[i][0]).hypot(k.pos[1] - start[i][1]));
+                }
+            }
+            // Over twenty seconds: lengths swum, and how far from where they began.
+            let mean = |v: &[f32]| v.iter().sum::<f32>() / v.len() as f32;
+            println!("{seed}: swam {:.0}, reached {:.0}, least {:.0}", mean(&far), mean(&reach), reach.iter().cloned().fold(999.0, f32::min));
+            assert!(mean(&far) > 320.0 && mean(&reach) > 55.0);
         }
     }
 

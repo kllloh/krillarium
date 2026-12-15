@@ -369,9 +369,9 @@ void main() {
     vec3 ink = vec3(0.05, 0.07, 0.13);
     float T = 1.50;
     c = mix(c, c * 0.45, 0.8 * smoothstep(T + 0.30, T, length((q - vec2(0.0, -1.10)) * vec2(1.0, 2.0))));
-    c = mix(c, ink, smoothstep(T + 0.014 + px, T + 0.014 - px, lip));
+    c = mix(c, ink, smoothstep(T + 0.007 + px, T + 0.007 - px, lip));
     c = mix(c, wood * 0.48, smoothstep(T + px, T - px, lip));
-    c = mix(c, ink, smoothstep(T + 0.006 + px, T + 0.006 - px, r));
+    c = mix(c, ink, smoothstep(T + 0.003 + px, T + 0.003 - px, r));
     c = mix(c, wood * 1.25, smoothstep(T - 0.006 + px, T - 0.006 - px, r));
     c = mix(c, wood, smoothstep(T - 0.03 + px, T - 0.03 - px, r));
     c += (hash(gl_FragCoord.xy) - 0.5) / 255.0;
@@ -436,7 +436,7 @@ void main() {
     a = max(a, f * (0.55 + 0.35 * fern));
     }
     // A pale bevel, then the drawn outline.
-    float line = max(0.0075, px * 1.6);
+    float line = max(0.0036, px);
     a = max(a, 0.75 * smoothstep(1.0 - line * 2.6, 1.0 - line * 2.0, r));
     float ink = smoothstep(1.0 - line - px, 1.0 - line + px, r);
     c = mix(c, vec3(0.055, 0.085, 0.15), ink);
@@ -480,19 +480,19 @@ void main() {
     for (int i = 0; i < 8; i++) {
         vec4 k = u_ripples[i];
         float d = length(p - k.xy) - k.z * 0.16;
-        float th = 0.0055 + u_view.w;
+        float th = 0.0026 + u_view.w * 0.8;
         a += k.w * 0.75 * (smoothstep(th, th * 0.4, abs(d)) + 0.55 * smoothstep(th, th * 0.4, abs(d + 0.030 + 0.01 * k.z)));
     }
     // Foam laps the bank and the stones.
     float depth = u_water.x - v_c.r;
-    float lap = 0.012 + 0.008 * sin(t * 0.9 + p.x * 14.0 + p.y * 9.0) + wob * 0.016;
-    float foam = smoothstep(lap + 0.006, lap, depth) + 0.45 * smoothstep(0.007, 0.002, abs(depth - lap - 0.024 - wob * 0.02));
+    float lap = 0.006 + 0.005 * sin(t * 0.9 + p.x * 14.0 + p.y * 9.0) + wob * 0.010;
+    float foam = smoothstep(lap + 0.004, lap, depth) + 0.45 * smoothstep(0.004, 0.001, abs(depth - lap - 0.024 - wob * 0.02));
     float ring = v_c.g;
-    foam += smoothstep(0.020 + wob * 0.016, 0.014 + wob * 0.016, ring);
-    foam += 0.4 * smoothstep(0.006, 0.002, abs(ring - 0.036 - wob * 0.02));
+    foam += smoothstep(0.012 + wob * 0.010, 0.008 + wob * 0.010, ring);
+    foam += 0.4 * smoothstep(0.0035, 0.001, abs(ring - 0.036 - wob * 0.02));
     a = max(a, min(foam, 1.0) * 0.88);
     // The waterline where it meets the glass.
-    float brim = smoothstep(R - 0.017 - u_view.w, R - 0.013, r);
+    float brim = smoothstep(R - 0.0095 - u_view.w, R - 0.0080, r);
     a = max(a, brim * 0.9);
     c = mix(c, vec3(0.93, 1.0, 0.98), smoothstep(0.2, 0.7, a));
     gl_FragColor = vec4(c * bright, min(a, 1.0));
@@ -534,7 +534,7 @@ void main() {
         c += 0.5 * smoothstep(0.35, 0.2, length(q - vec2(-0.35, 0.35)));
         c *= 1.0 - 0.35 * smoothstep(0.55, 1.0, r);
     } else if (k < 2.5) {                       // bubble
-        a = smoothstep(1.0, 1.0 - e * 2.0, r) * (0.16 + 0.80 * smoothstep(0.62, 0.92, r));
+        a = smoothstep(1.0, 1.0 - e * 2.0, r) * (0.16 + 0.80 * smoothstep(0.76, 0.94, r));
         a = max(a, 0.95 * smoothstep(0.27 + e, 0.27 - e, length((q - vec2(-0.36, 0.40)) * vec2(1.0, 1.3))));
         a = max(a, 0.6 * smoothstep(0.13 + e, 0.13 - e, length(q - vec2(0.40, -0.38))));
     } else if (k < 3.5) {                       // leaf or petal
@@ -560,7 +560,7 @@ void main() {
     } else if (k < 6.5) {                       // falling streak
         a = smoothstep(1.0, 0.2, abs(q.x)) * smoothstep(-1.0, -0.6, q.y) * smoothstep(1.0, -0.6, q.y);
     } else if (k < 7.5) {                       // expanding ring
-        a = smoothstep(0.70, 0.90, r) * smoothstep(1.0, 0.92, r);
+        a = smoothstep(0.84, 0.91, r) * smoothstep(1.0, 0.94, r);
     } else if (k < 8.5) {                       // puff of mist
         float n = noise(q * 2.2 + v_c.rg * 9.0) * 0.5 + noise(q * 4.7) * 0.25;
         a = smoothstep(1.0, 0.1, r + n * 0.6);

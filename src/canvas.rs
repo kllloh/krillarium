@@ -97,7 +97,7 @@ impl Canvas {
                 mq::draw_text_ex(&t.text, (x + dx).round() / dpi, (y + dy).round() / dpi, params);
             };
             if t.over {
-                let r = (t.size * k * 0.09).max(1.0);
+                let r = (t.size * k * 0.055).max(1.0);
                 for i in 0..12 {
                     let (s, c) = (i as f32 * 0.5236).sin_cos();
                     put(c * r, s * r + r * 0.35, INK);

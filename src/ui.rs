@@ -332,7 +332,7 @@ impl App {
         cv.text_over(&format!("Day {}, {hour:02}:00", self.sim.day as i32 + 1), 13.0, 37.0, 10.0, FOAM);
         let tone = [LEAF, SAND, CORAL, SKY][["Spring", "Summer", "Autumn", "Winter"].iter().position(|s| *s == season).unwrap_or(0)];
         cv.text_over(&format!("{season} {n}/12"), 13.0, 50.0, 10.0, tone);
-        cv.dot(17.0, 67.0, 5.0, INK);
+        cv.dot(17.0, 67.0, 4.3, INK);
         cv.dot(17.0, 67.0, 3.6, c);
         cv.text_over(word, 25.0, 63.5, 10.0, c);
     }
@@ -356,7 +356,7 @@ impl App {
         let (x, y) = (card_x(w.right, room), CARD_Y);
         let tall = 48.0 + c.rows.len() as f32 * 11.5 + lines.len() as f32 * 10.5;
         w.tall = tall;
-        cv.card(x, y, CARD_W, tall, 10.0, [CARD[0], CARD[1], CARD[2], 0.95], INK, 1.8, 0.18);
+        cv.card(x, y, CARD_W, tall, 10.0, [CARD[0], CARD[1], CARD[2], 0.95], INK, 1.0, 0.18);
         let (l, r) = (x + 11.0, x + CARD_W - 11.0);
         cv.text(c.title, l, y + 10.0, 12.5, FOAM, Align::Left);
         cv.text(&c.sub, l, y + 23.5, 8.2, AQUA, Align::Left);
@@ -418,7 +418,7 @@ impl App {
         let h = lines.len() as f32 * 11.0 + 11.0;
         let y = cv.h - h - 8.0;
         let w = lines.iter().map(|l| l.len()).max().unwrap_or(0) as f32 * 4.55 + 20.0;
-        cv.card(8.0, y, w.max(60.0), h, 9.0, [CARD[0], CARD[1], CARD[2], 0.94], INK, 1.6, 0.22);
+        cv.card(8.0, y, w.max(60.0), h, 9.0, [CARD[0], CARD[1], CARD[2], 0.94], INK, 0.9, 0.22);
         for (i, l) in lines.iter().enumerate() {
             cv.text(l, 17.0, y + 7.5 + i as f32 * 11.0, 8.6, c, Align::Left);
         }
@@ -432,14 +432,14 @@ impl App {
                 cv.dot(x, y, 2.3, c);
                 for i in 0..8 {
                     let a = i as f32 * 0.785;
-                    cv.line(ray(a, 3.5), ray(a, 4.3), 0.55, c);
+                    cv.line(ray(a, 3.5), ray(a, 4.3), 0.4, c);
                 }
             }
             1 => {
                 cv.dot(x, y, 4.2, c);
-                cv.dot(x, y, 3.0, CARD);
-                cv.line((x, y), (x, y - 1.9), 0.55, c);
-                cv.line((x, y), (x + 1.5, y + 0.6), 0.55, c);
+                cv.dot(x, y, 3.4, CARD);
+                cv.line((x, y), (x, y - 1.9), 0.4, c);
+                cv.line((x, y), (x + 1.5, y + 0.6), 0.4, c);
             }
             2 => {
                 cv.line((x, y - 3.6), (x, y + 1.0), 1.3, c);
@@ -450,7 +450,7 @@ impl App {
             3 => {
                 for (dx, dy, r) in [(-1.6, 1.4, 2.4), (2.3, -0.4, 1.7), (-0.8, -3.0, 1.2)] {
                     cv.dot(x + dx, y + dy, r, c);
-                    cv.dot(x + dx, y + dy, r - 0.8, CARD);
+                    cv.dot(x + dx, y + dy, r - 0.55, CARD);
                 }
             }
             4 => {
@@ -464,9 +464,9 @@ impl App {
                 let p = [(-3.6, -0.8), (-1.8, -3.2), (1.8, -3.2), (3.6, -0.8), (0.0, 3.8)];
                 for i in 0..5 {
                     let (a, b) = (p[i], p[(i + 1) % 5]);
-                    cv.line((x + a.0, y + a.1), (x + b.0, y + b.1), 0.65, c);
+                    cv.line((x + a.0, y + a.1), (x + b.0, y + b.1), 0.45, c);
                 }
-                cv.line((x - 3.6, y - 0.8), (x + 3.6, y - 0.8), 0.5, c);
+                cv.line((x - 3.6, y - 0.8), (x + 3.6, y - 0.8), 0.35, c);
             }
         }
     }
@@ -501,13 +501,13 @@ impl App {
         cv.text(&value, x + w, y, 9.0, FOAM, Align::Right);
         let ty = y + 13.0;
         let k = x + 3.0 + v as f32 * (w - 6.0);
-        cv.line((x + 2.4, ty), (x + w - 2.4, ty), 2.9, INK);
+        cv.line((x + 2.4, ty), (x + w - 2.4, ty), 2.4, INK);
         cv.line((x + 2.4, ty), (x + w - 2.4, ty), 1.9, WELL);
         cv.line((x + 2.4, ty), (k, ty), 1.9, tone);
-        let r = if lit { 5.4 } else { 4.8 };
+        let r = if lit { 5.0 } else { 4.4 };
         cv.dot(k, ty, r, INK);
-        cv.dot(k, ty, r - 1.1, FOAM);
-        cv.dot(k, ty, r - 2.6, tone);
+        cv.dot(k, ty, r - 0.6, FOAM);
+        cv.dot(k, ty, r - 1.7, tone);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -517,9 +517,9 @@ impl App {
             self.hint = hint;
         }
         let sunk = if hot && self.ptr.down { 0.8 } else { 0.0 };
-        cv.card(x, y + 1.2, w, 15.0, 5.5, INK, INK, 0.0, 0.0);
+        cv.card(x, y + 0.9, w, 15.0, 5.5, INK, INK, 0.0, 0.0);
         let fill = if on { SAND } else if hot { rgb(0x37a3a5) } else { TEAL };
-        cv.card(x, y + sunk, w, 15.0, 5.5, fill, INK, 1.2, 0.34);
+        cv.card(x, y + sunk, w, 15.0, 5.5, fill, INK, 0.7, 0.34);
         cv.text(label, x + w / 2.0, y + 4.6 + sunk, 8.8, if on { INK } else { FOAM }, Align::Mid);
         let hit = hot && self.ptr.pressed;
         self.changed |= hit;
@@ -536,7 +536,7 @@ impl App {
     }
 
     fn panel(&mut self, cv: &mut Canvas, left: f32) {
-        cv.card(left + 3.0, 5.0, PANEL_W - 8.0, cv.h - 10.0, 13.0, CARD, INK, 2.0, 0.16);
+        cv.card(left + 3.0, 5.0, PANEL_W - 8.0, cv.h - 10.0, 13.0, CARD, INK, 1.1, 0.16);
         let x = left + 14.0;
         let w = PANEL_W - 28.0;
         // Spread out a little when there is height to spare.
@@ -618,7 +618,7 @@ impl App {
 
         // The last hundred days or so of every living thing.
         let gh = 32.0;
-        cv.card(x, y, w, gh + 4.0, 5.0, WELL, INK, 1.2, 0.0);
+        cv.card(x, y, w, gh + 4.0, 5.0, WELL, INK, 0.7, 0.0);
         let n = s.history.len().min(300);
         let recent = &s.history[s.history.len() - n..];
         // Few enough points to stay smooth, always ending on the latest.
@@ -642,11 +642,11 @@ impl App {
                 };
                 for i in 1..points {
                     if let (Some(a), Some(b)) = (spot(i - 1), spot(i)) {
-                        cv.line(a, b, 0.8, c);
+                        cv.line(a, b, 0.5, c);
                     }
                 }
                 if let Some((ex, ey)) = spot(points - 1) {
-                    cv.dot(ex, ey, 1.7, c);
+                    cv.dot(ex, ey, 1.4, c);
                 }
             }
         }
@@ -667,7 +667,7 @@ fn card_x(right: bool, room: f32) -> f32 {
 /// A level from 0 to 1 along a track, with its comfortable range lit.
 fn bar(cv: &mut Canvas, x: f32, y: f32, w: f32, good: Option<(f64, f64)>, v: f64, fine: bool) {
     let at = |v: f64| x + 2.0 + v.clamp(0.0, 1.0) as f32 * (w - 4.0);
-    cv.line((at(0.0), y), (at(1.0), y), 3.0, INK);
+    cv.line((at(0.0), y), (at(1.0), y), 2.6, INK);
     cv.line((at(0.0), y), (at(1.0), y), 2.1, WELL);
     if let Some(g) = good {
         cv.line((at(g.0), y), (at(g.1), y), 2.1, rgb(0x24566a));

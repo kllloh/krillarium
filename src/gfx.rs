@@ -452,7 +452,7 @@ impl Gfx {
         model(ctx, &self.square, &[]);
 
         // Solid things, each with a drawn line round it.
-        let line = (pixel * 1.5).clamp(0.0022, 0.0060);
+        let line = (pixel * 0.85).clamp(0.0010, 0.0034);
         set(ctx, &self.land, &u);
         model(ctx, &w.land, &shadow);
         set(ctx, &self.solid, &u);
@@ -487,7 +487,7 @@ impl Gfx {
         u.extra.x = 0.0;
         set(ctx, &self.solid, &u);
         model(ctx, &self.fittings, &shadow);
-        u.extra.x = line * 1.3;
+        u.extra.x = line * 1.1;
         set(ctx, &self.outline, &u);
         model(ctx, &self.fittings, &shadow);
         u.extra = Vec4::ZERO;
