@@ -1,4 +1,5 @@
 mod canvas;
+mod save;
 mod scene;
 mod sim;
 mod ui;
@@ -28,7 +29,10 @@ fn main() {
 }
 
 async fn run() {
-    let mut app = App::new((macroquad::miniquad::date::now() * 1000.0) as u64);
+    let mut app = save::load()
+        .and_then(|text| App::from_text(&text))
+        .unwrap_or_else(|| App::new((macroquad::miniquad::date::now() * 1000.0) as u64));
+    let mut since_save = 0.0;
     let mut cv = Canvas::new(1, 1);
     let mut rgba = vec![];
     let mut tex: Option<mq::Texture2D> = None;
@@ -67,6 +71,12 @@ async fn run() {
 
         app.update(mq::get_frame_time().min(0.1));
         app.draw(&mut cv, ptr);
+        since_save += mq::get_frame_time();
+        if app.changed || (since_save > 3.0 && app.speed > 0.0) {
+            save::store(&app.to_text());
+            app.changed = false;
+            since_save = 0.0;
+        }
         cv.rgba(&mut rgba);
         let t = tex.get_or_insert_with(|| {
             let t = mq::Texture2D::from_rgba8(w as u16, h as u16, &rgba);

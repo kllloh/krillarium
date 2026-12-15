@@ -30,6 +30,8 @@ pub struct App {
     hint: Option<&'static str>,
     confirm: f32,
     clock: f32,
+    /// Set when something worth saving at once has happened.
+    pub changed: bool,
 }
 
 impl App {
@@ -46,7 +48,21 @@ impl App {
             hint: None,
             confirm: 0.0,
             clock: 0.0,
+            changed: false,
         }
+    }
+
+    /// The whole tank as text: the landscape's seed, then the ecosystem.
+    pub fn to_text(&mut self) -> String {
+        format!("seed {}\n{}", self.seed, self.sim.to_text())
+    }
+    pub fn from_text(text: &str) -> Option<Self> {
+        let (first, rest) = text.split_once('\n')?;
+        let seed = first.strip_prefix("seed ")?.parse().ok()?;
+        let sim = Sim::from_text(rest)?;
+        let mut app = App { sim, ..App::new(seed) };
+        app.say("Welcome back. The tank waited for you.");
+        Some(app)
     }
 
     pub fn set_speed(&mut self, s: f32) {
@@ -88,6 +104,7 @@ impl App {
         self.ptr = ptr;
         self.hint = None;
         if !ptr.down {
+            self.changed |= self.dragging.is_some();
             self.dragging = None;
         }
         cv.px.fill(INK);
@@ -195,7 +212,9 @@ impl App {
         cv.rect(x, y, w, 15, if on { TEAL } else if hot { DEEP } else { NIGHT });
         cv.frame(x, y, w, 15, if hot || on { AQUA } else { TEAL });
         cv.text_mid(label, x + w / 2, y + 4, if hot || on { FOAM } else { AQUA });
-        hot && self.ptr.pressed
+        let hit = hot && self.ptr.pressed;
+        self.changed |= hit;
+        hit
     }
 
     /// A reading with its comfortable range marked underneath.
@@ -262,6 +281,7 @@ impl App {
                 let (speed, seed) = (self.resume, self.seed + 1);
                 *self = App::new(seed);
                 self.set_speed(speed);
+                self.changed = true;
                 return;
             }
             self.confirm = 3.0;
@@ -329,6 +349,16 @@ mod tests {
         assert!(app.sim.day > 3.0);
         click(&mut app, &mut cv, left + 120, 178);
         assert!(app.sim.day < 1.0);
+    }
+
+    #[test]
+    fn reopening_restores_the_same_tank() {
+        let mut app = App::new(77);
+        app.sim.advance(8.0);
+        let back = App::from_text(&app.to_text()).unwrap();
+        assert_eq!(back.seed, 77);
+        assert_eq!(back.sim.krill.len(), app.sim.krill.len());
+        assert!(App::from_text("seed x\n").is_none());
     }
 
     #[test]

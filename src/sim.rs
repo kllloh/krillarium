@@ -405,6 +405,81 @@ impl Sim {
         }
     }
 
+    // ---- saving ----
+
+    /// Every single-number pool, in the order it is saved.
+    fn numbers(&mut self) -> [&mut f64; 25] {
+        let c = &mut self.ctl;
+        [
+            &mut self.day, &mut c.light, &mut c.day_len, &mut c.heat, &mut c.pump, &mut c.mist, &mut c.minerals,
+            &mut self.co2, &mut self.o2_air, &mut self.o2_water, &mut self.nutrients, &mut self.stone,
+            &mut self.algae, &mut self.weed, &mut self.moss, &mut self.fern, &mut self.detritus, &mut self.litter,
+            &mut self.cysts, &mut self.pond, &mut self.soil, &mut self.vapour, &mut self.temp,
+            &mut self.next_sample, &mut self.backlog,
+        ]
+    }
+
+    pub fn to_text(&mut self) -> String {
+        use std::fmt::Write;
+        let mut s = format!("krillarium 1\nrng {}\npools", self.rng.0);
+        for v in self.numbers() {
+            let _ = write!(s, " {v}");
+        }
+        for k in &self.krill {
+            let _ = write!(s, "\nkrill {} {} {} {} {} {}", k.mass, k.peak, k.age, k.lifespan, k.health, k.rest);
+        }
+        for h in &self.history {
+            let _ = write!(s, "\npast {} {} {}", h.krill, h.algae, h.plants);
+        }
+        s.push_str("\nend\n");
+        s
+    }
+
+    /// Rebuild a tank from `to_text`. Anything damaged or unfamiliar gives `None`.
+    pub fn from_text(text: &str) -> Option<Sim> {
+        let mut lines = text.lines();
+        if lines.next()? != "krillarium 1" {
+            return None;
+        }
+        let mut s = Sim::new(1);
+        s.krill.clear();
+        s.history.clear();
+        let mut pools = false;
+        for line in lines {
+            let (kind, rest) = line.split_once(' ').unwrap_or((line, ""));
+            if kind == "rng" {
+                s.rng.0 = rest.parse::<u64>().ok().filter(|&n| n != 0)?;
+                continue;
+            }
+            let v: Vec<f64> = rest.split_whitespace().map(|w| w.parse().ok()).collect::<Option<_>>()?;
+            if v.iter().any(|n| !n.is_finite() || *n > 1e7) {
+                return None;
+            }
+            match kind {
+                "pools" if v.len() == 25 => {
+                    // Only the temperature could ever be below zero.
+                    if v.iter().enumerate().any(|(i, n)| *n < 0.0 && i != 22) || v[1..7].iter().any(|n| *n > 1.0) {
+                        return None;
+                    }
+                    s.numbers().into_iter().zip(&v).for_each(|(a, b)| *a = *b);
+                    pools = true;
+                }
+                "krill" if v.len() == 6 && v[0] > 0.0 && v[1] > 0.0 && s.krill.len() < MAX_KRILL + 8 => {
+                    let mut k = Krill::new(v[0], v[2], &mut Rng::new(s.krill.len() as u64 + 1));
+                    (k.peak, k.lifespan, k.health, k.rest) = (v[1], v[3], v[4], v[5]);
+                    s.krill.push(k);
+                }
+                "past" if v.len() == 3 => s.history.push(Sample { krill: v[0] as f32, algae: v[1] as f32, plants: v[2] as f32 }),
+                "end" => {
+                    s.light_now = s.ctl.light * s.lamp();
+                    return pools.then_some(s);
+                }
+                _ => return None,
+            }
+        }
+        None // the end is missing, so the save was cut short
+    }
+
     // ---- hands-on actions: all of them keep the seal intact ----
 
     /// Scoop algae off the water and bury it. It rots on land, not in the pond.
@@ -637,6 +712,33 @@ mod tests {
         s.hatch();
         run(&mut s, 60, tend);
         assert!(s.krill.len() >= 5, "{}", s.krill.len());
+    }
+
+    #[test]
+    fn a_saved_tank_carries_on_identically() {
+        let mut a = Sim::new(6);
+        a.ctl.pump = 0.21;
+        run(&mut a, 40, tend);
+        a.advance(0.37);
+        let text = a.to_text();
+        let mut b = Sim::from_text(&text).unwrap();
+        assert_eq!(b.to_text(), text);
+        run(&mut a, 60, tend);
+        run(&mut b, 60, tend);
+        assert_eq!(a.to_text(), b.to_text());
+    }
+
+    #[test]
+    fn damaged_saves_are_refused() {
+        let mut s = Sim::new(6);
+        run(&mut s, 5, |_| ());
+        let text = s.to_text();
+        for n in 0..text.len() - 1 {
+            assert!(Sim::from_text(&text[..n]).is_none(), "accepted {n} bytes");
+        }
+        for bad in ["", "hello", &text.replace("pools ", "pools NaN "), &text.replace("pools ", "pools -"), &text.replace("krillarium 1", "krillarium 9")] {
+            assert!(Sim::from_text(bad).is_none());
+        }
     }
 
     #[test]

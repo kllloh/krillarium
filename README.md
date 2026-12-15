@@ -31,7 +31,7 @@ Carbon, oxygen, nutrients and water are never created or destroyed. They only mo
 
 Tap the glass to startle the krill. Hover over any control for a hint. `Space` pauses, `1` `2` `3` set the speed, `F` goes full screen.
 
-The tank is not saved: closing or refreshing ends it.
+The tank saves itself every few seconds and pauses while you are away. The web version keeps it in that browser, and the desktop version in your app data folder (`%APPDATA%\krillarium` on Windows). **New tank** replaces it.
 
 ## Run it yourself
 
@@ -61,6 +61,7 @@ The picture is drawn in software onto a small canvas, 640x360 or a little larger
 | `src/sim.rs` | The ecosystem, with no drawing |
 | `src/scene.rs` | The tank, water, light and creatures |
 | `src/canvas.rs` | Palette, pixels and font |
+| `src/save.rs`, `docs/save.js` | Where the saved tank is kept |
 | `src/ui.rs` | Panel, readings and messages |
 | `src/main.rs` | Window, scaling and input |
 
