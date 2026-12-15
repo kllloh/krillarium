@@ -84,7 +84,7 @@ pub enum Look {
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct Spark {
-    pos: [f32; 4],
+    pub pos: [f32; 4],
     color: [f32; 4],
     shape: [f32; 4],
 }

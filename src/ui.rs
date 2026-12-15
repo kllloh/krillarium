@@ -208,7 +208,7 @@ impl App {
         let spots = (0..110 * 120).map(|i| ((i % 110) as f32 * 3.0, (i / 110) as f32 * 3.0));
         for (x, y) in spots {
             let found = self.scene.pick(x, y, self.zoom, &self.sim).and_then(|s| stats::card(&self.sim, &self.scene, s));
-            if found.is_some_and(|c| c.title.eq_ignore_ascii_case(title)) {
+            if found.is_some_and(|c| c.kind.eq_ignore_ascii_case(title)) {
                 return self.inspect(x, y);
             }
         }
@@ -343,9 +343,10 @@ impl App {
         let found = self.scene.around(w.who, &self.sim).zip(stats::card(&self.sim, &self.scene, w.who));
         let Some(((p, size), c)) = found else {
             let what = match w.who {
-                _ if w.aged => "It died of old age, and will feed the next ones.",
-                Subject::Krill(_) | Subject::Bug(_) => "It did not survive.",
-                _ => "It has died back.",
+                Subject::Krill(id) | Subject::Bug(id) => {
+                    format!("{} {}", stats::name(id), if w.aged { "died of old age, and will feed the next ones." } else { "did not survive." })
+                }
+                _ => "It has died back.".into(),
             };
             self.watch = None;
             self.say(what);
@@ -358,7 +359,9 @@ impl App {
         w.tall = tall;
         cv.card(x, y, CARD_W, tall, 10.0, [CARD[0], CARD[1], CARD[2], 0.95], INK, 1.0, 0.18);
         let (l, r) = (x + 11.0, x + CARD_W - 11.0);
-        cv.text(c.title, l, y + 10.0, 12.5, FOAM, Align::Left);
+        // Long names are written a little smaller to clear the cross.
+        let letters = (86.0 / (c.title.len() as f32 * 0.54)).min(12.5);
+        cv.text(&c.title, l, y + 10.0 + (12.5 - letters) * 0.35, letters, FOAM, Align::Left);
         cv.text(&c.sub, l, y + 23.5, 8.2, AQUA, Align::Left);
         let close = self.button(cv, r - 12.0, y + 7.0, 15.0, "\u{00d7}", false, Some("Close this card. Escape works too."));
         let mut at = y + 38.0;
@@ -771,8 +774,8 @@ mod tests {
         app.update(0.1);
         for title in ["Krill", "Beetle", "Firefly", "Fern", "Waterweed", "Moss", "Flower", "Mushroom"] {
             assert!(app.inspect_any(title), "no {title} could be picked");
-            app.draw(&mut cv, away, 3.0);
-            assert!(app.watch.is_some(), "{title}");
+            let ring = app.card(&mut cv, 468.0).unwrap();
+            assert!(ring.pos[3] > 0.02 && ring.pos[3] < 0.5, "{title}: {}", ring.pos[3]);
         }
         // Clicking the card itself does not reach the glass; the cross closes it.
         app.cues.clear();

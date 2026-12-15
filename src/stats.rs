@@ -32,11 +32,42 @@ fn share(name: &'static str, v: f64, least: f64) -> Row {
 }
 
 pub struct Card {
-    pub title: &'static str,
+    /// An animal's own name, or the kind of plant.
+    pub title: String,
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub kind: &'static str,
     pub sub: String,
     pub rows: Vec<Row>,
     pub line: &'static str,
     pub happy: bool,
+}
+
+const MEN: [&str; 24] = [
+    "Gaius", "Lucius", "Marcus", "Quintus", "Titus", "Aulus", "Decimus", "Servius", "Publius", "Cassius", "Julius", "Horatius",
+    "Virgil", "Ovidius", "Claudius", "Aurelius", "Valerius", "Cornelius", "Flavius", "Antonius", "Tiberius", "Octavius", "Fabius", "Septimus",
+];
+const MEN_LAST: [&str; 20] = [
+    "Felix", "Maximus", "Rufus", "Magnus", "Cicero", "Cato", "Corvus", "Severus", "Pulcher", "Crispus",
+    "Balbus", "Varro", "Piso", "Lepidus", "Naso", "Drusus", "Brutus", "Scipio", "Paulus", "Justus",
+];
+const WOMEN: [&str; 24] = [
+    "Livia", "Julia", "Claudia", "Octavia", "Cornelia", "Flavia", "Antonia", "Aurelia", "Valeria", "Cassia", "Fabia", "Lucia",
+    "Marcia", "Tullia", "Aemilia", "Horatia", "Sabina", "Drusilla", "Portia", "Calpurnia", "Lavinia", "Junia", "Servilia", "Camilla",
+];
+const WOMEN_LAST: [&str; 20] = [
+    "Felix", "Maxima", "Rufa", "Magna", "Serena", "Pia", "Bella", "Severa", "Pulchra", "Crispina",
+    "Prisca", "Faustina", "Marcella", "Lepida", "Paulina", "Drusa", "Vera", "Stella", "Augusta", "Justa",
+];
+
+/// A Roman name for an animal. It comes from the animal's lifespan, so it
+/// lasts for life and needs no saving.
+pub fn name(lifespan: f64) -> String {
+    let mut n = lifespan.to_bits();
+    n = (n ^ (n >> 31)).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    n = (n ^ (n >> 29)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    n ^= n >> 32;
+    let (first, last) = if n & 1 == 0 { (MEN, MEN_LAST) } else { (WOMEN, WOMEN_LAST) };
+    format!("{} {}", first[(n >> 1) as usize % 24], last[(n >> 24) as usize % 20])
 }
 
 /// What every animal has.
@@ -58,7 +89,7 @@ impl Body {
         self.ripe < 0.45 && self.age > 8.0
     }
     fn stage(&self, young: &str) -> String {
-        if self.old() { "Elder" } else if self.small() { "Small for its age" } else if self.ripe < 0.45 { young } else if self.ripe < 1.0 { "Growing" } else { "Adult" }.into()
+        if self.old() { "elder" } else if self.small() { "small for its age" } else if self.ripe < 0.45 { young } else if self.ripe < 1.0 { "growing" } else { "adult" }.into()
     }
     fn rows(&self) -> Vec<Row> {
         let eggs = match () {
@@ -116,7 +147,7 @@ pub fn card(sim: &Sim, scene: &Scene, s: Subject) -> Option<Card> {
                 _ if k.rest > 0.0 => "Full grown, resting between broods.",
                 _ => "Ready to lay eggs.",
             };
-            Card { title: "Krill", sub: body.stage("Hatchling"), rows: body.rows(), line: trouble.unwrap_or(calm), happy: trouble.is_none() }
+            Card { title: name(id), kind: "Krill", sub: format!("Krill, {}", body.stage("hatchling")), rows: body.rows(), line: trouble.unwrap_or(calm), happy: trouble.is_none() }
         }
         Subject::Bug(id) => {
             let b = sim.bugs.iter().find(|b| b.lifespan == id)?;
@@ -146,8 +177,8 @@ pub fn card(sim: &Sim, scene: &Scene, s: Subject) -> Option<Card> {
                 _ if beetle => "Clearing up fallen litter.",
                 _ => "Sipping from the ferns until dark.",
             };
-            let title = if beetle { "Beetle" } else { "Firefly" };
-            Card { title, sub: body.stage("Young"), rows: body.rows(), line: trouble.unwrap_or(calm), happy: trouble.is_none() }
+            let kind = if beetle { "Beetle" } else { "Firefly" };
+            Card { title: name(id), kind, sub: format!("{kind}, {}", body.stage("young")), rows: body.rows(), line: trouble.unwrap_or(calm), happy: trouble.is_none() }
         }
         Subject::Fern(_) | Subject::Weed(_) | Subject::Moss(_) => {
             let (kind, title, sub, name) = match s {
@@ -184,12 +215,13 @@ pub fn card(sim: &Sim, scene: &Scene, s: Subject) -> Option<Card> {
                 _ if net > 0.02 => "Growing, and giving off oxygen.",
                 _ => "Holding steady.",
             };
-            Card { title, sub: sub.into(), rows, line: trouble.unwrap_or(calm), happy: trouble.is_none() }
+            Card { title: title.into(), kind: title, sub: sub.into(), rows, line: trouble.unwrap_or(calm), happy: trouble.is_none() }
         }
         Subject::Shroom(_) => {
             let scarce = sim.litter < 1.5;
             Card {
-                title: "Mushroom",
+                title: "Mushroom".into(),
+                kind: "Mushroom",
                 sub: "Feeds on litter".into(),
                 rows: vec![
                     share("Size", size, 0.0),
@@ -201,7 +233,8 @@ pub fn card(sim: &Sim, scene: &Scene, s: Subject) -> Option<Card> {
             }
         }
         Subject::Flower(_) => Card {
-            title: "Flower",
+            title: "Flower".into(),
+            kind: "Flower",
             sub: "Blooms in the moss".into(),
             rows: vec![
                 share("Open", size, 0.0),
@@ -212,4 +245,22 @@ pub fn card(sim: &Sim, scene: &Scene, s: Subject) -> Option<Card> {
             happy: true,
         },
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_are_varied_and_last_through_a_save() {
+        let mut sim = Sim::new(5);
+        sim.advance(12.0);
+        let all = |s: &Sim| -> Vec<String> { s.krill.iter().map(|k| k.lifespan).chain(s.bugs.iter().map(|b| b.lifespan)).map(name).collect() };
+        let names = all(&sim);
+        assert_eq!(names, all(&Sim::from_text(&sim.to_text()).unwrap()));
+        let different: std::collections::HashSet<_> = names.iter().collect();
+        println!("{names:?}");
+        assert!(names.len() > 30 && different.len() * 10 > names.len() * 9, "{} of {}", different.len(), names.len());
+        assert!(names.iter().all(|n| n.len() <= 20));
+    }
 }

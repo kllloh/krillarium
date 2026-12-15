@@ -40,7 +40,7 @@ A year lasts 48 days, 12 for each season. The room warms and cools, so a heater 
 | Prune | Cuts plants back and frees their nutrients. |
 | Hatch | Wakes dormant krill eggs. This is your second chance after a crash. |
 
-Click any krill, insect, fern, waterweed, flower, mushroom or patch of moss to open its card: health, food, size, age and what it needs. The card follows it until you close it or it dies. Plants of one kind share their health and growth, and differ in size.
+Click any krill, insect, fern, waterweed, flower, mushroom or patch of moss to open its card: health, food, size, age and what it needs. Every animal has a Roman name that it keeps for life. The card follows it until you close it or it dies. Plants of one kind share their health and growth, and differ in size.
 
 Tap bare glass or open water to startle whatever is near. Hover over any control for a hint. The graph shows krill, algae, plants, beetles and fireflies, each on its own scale.
 
