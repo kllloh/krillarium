@@ -273,22 +273,35 @@ pub fn creature_vert() -> String {
 attribute vec3 in_pos;
 attribute vec3 in_normal;
 attribute vec4 in_color;
-attribute vec4 in_params; // along body, swing, flap, leg phase
+attribute vec4 in_params; // along body, swing, flap, leg phase or height in the eye
 attribute vec4 i_pos;     // position, size
 attribute vec4 i_dir;     // heading, phase
-attribute vec4 i_tint;    // paleness, kind, lantern, 0
-varying vec3 v_p; varying vec3 v_n; varying vec4 v_c; varying vec4 v_k;
+attribute vec4 i_tint;    // paleness, kind, lantern, sleep (plus 2 while blinking)
+varying vec3 v_p; varying vec3 v_n; varying vec4 v_c; varying vec4 v_k; varying float v_e;
 void main() {
     vec3 o = in_pos;
     float s = in_params.x, ph = i_dir.w;
+    float blink = step(1.5, i_tint.w), sleep = i_tint.w - 2.0 * blink;
+    // Slow breaths.
+    o *= 1.0 + 0.035 * sleep * sin(u_gnd.w * 1.7 + ph);
     if (i_tint.y < 0.5) {
         o.y += sin(ph * 2.2 - s * 4.5) * in_params.y * 0.10;
         o.z += sin(ph * 1.1 - s * 3.0) * in_params.y * 0.07;
         o.x += sin(ph * 5.0 - in_params.w * 6.0) * in_params.z * 0.13;
+        // The tail curls under and the legs fold back.
+        o.y -= s * s * 0.16 * sleep;
+        o.x -= in_params.z * 0.05 * sleep;
+        o.y += in_params.z * 0.04 * sleep;
     } else if (i_tint.y < 1.5) {
         o.x += sin(ph * 11.0 + in_params.w * 6.283) * in_params.z * 0.16;
+        // Settle down between the feet.
+        o.y -= 0.085 * sleep * (1.0 - in_params.z);
     } else {
-        o.y += sin(u_gnd.w * 46.0 + ph) * abs(o.z) * in_params.z * 0.9;
+        o.y += sin(u_gnd.w * 46.0 + ph) * abs(o.z) * in_params.z * 0.9 * (1.0 - sleep);
+        // Wings fold along the back.
+        float fold = in_params.z * sleep;
+        o.x -= abs(o.z) * 0.75 * fold;
+        o.z *= 1.0 - 0.62 * fold;
     }
     vec3 f = normalize(i_dir.xyz);
     vec3 r = normalize(cross(f, vec3(0.0, 1.0, 0.0)));
@@ -296,13 +309,13 @@ void main() {
     mat3 m = mat3(f, u, r);
     vec3 n = m * in_normal;
     vec3 p = i_pos.xyz + m * o * i_pos.w + n * u_extra.x;
-    v_p = p; v_n = n; v_c = in_color; v_k = i_tint;
+    v_p = p; v_n = n; v_c = in_color; v_k = vec4(i_tint.xyz, max(sleep, blink)); v_e = in_params.w;
     gl_Position = u_vp * vec4(p, 1.0);
 }"#)
 }
 pub fn creature_frag() -> String {
     format!("{COMMON}{LIT}{}", r#"
-varying vec3 v_p; varying vec3 v_n; varying vec4 v_c; varying vec4 v_k;
+varying vec3 v_p; varying vec3 v_n; varying vec4 v_c; varying vec4 v_k; varying float v_e;
 void main() {
     if (u_extra.x > 0.0) {
         if (v_c.a > 1.5) discard;
@@ -311,14 +324,21 @@ void main() {
         return;
     }
     vec3 n = normalize(v_n);
-    vec3 base = mix(v_c.rgb, vec3(0.86, 0.80, 0.74), v_k.x * 0.7);
+    vec3 base = v_c.rgb;
+    bool eye = fract(v_c.a) > 0.1;
+    if (eye && v_e > 1.02 - 0.80 * v_k.w) {
+        // Eyelids come down, with a dark line where they meet.
+        vec3 lid = v_k.y < 0.5 ? vec3(0.98, 0.42, 0.34) : v_k.y < 1.5 ? vec3(0.17, 0.45, 0.50) : vec3(0.85, 0.40, 0.33);
+        base = mix(lid, INK, smoothstep(0.13, 0.07, v_e - (1.02 - 0.80 * v_k.w)));
+    } else if (eye && v_k.w > 0.9) base = vec3(0.90, 0.36, 0.32) * (v_k.y > 0.5 && v_k.y < 1.5 ? vec3(0.2, 1.1, 1.4) : vec3(1.0));
+    base = mix(base, vec3(0.86, 0.80, 0.74), v_k.x * 0.7);
     vec3 c = lit(base, n, v_p, v_c.a > 0.5 ? 0.7 : 0.35);
     if (v_k.y < 0.5) {
         // Krill are faintly clear, so light wraps through them.
         float rim = 1.0 - max(dot(n, u_view.xyz), 0.0);
         c += base * (0.16 + 0.14 * u_sky.a + 0.25 * rim * rim);
     }
-    if (v_c.a > 1.5 && v_k.y > 1.5) c = v_c.a > 2.5 ? mix(base * 0.7, vec3(1.0, 1.0, 0.62), v_k.z) : mix(c, vec3(0.85, 0.97, 1.0), 0.45);
+    if (v_c.a > 1.5 && v_k.y > 1.5 && !eye) c = v_c.a > 2.5 ? mix(base * 0.7, vec3(1.0, 1.0, 0.62), v_k.z) : mix(c, vec3(0.85, 0.97, 1.0), 0.45);
     gl_FragColor = vec4(through_water(c, v_p, 0.42), 1.0);
 }"#)
 }
@@ -564,6 +584,12 @@ void main() {
     } else if (k < 8.5) {                       // puff of mist
         float n = noise(q * 2.2 + v_c.rg * 9.0) * 0.5 + noise(q * 4.7) * 0.25;
         a = smoothstep(1.0, 0.1, r + n * 0.6);
+    } else if (k > 9.5) {                       // a drowsy z
+        vec2 p = vec2(q.x, abs(q.y) - 0.62);
+        float d = max(abs(p.x) - 0.58, abs(p.y));
+        float m = dot(q, normalize(vec2(1.24, -1.16)));
+        d = min(d, max(abs(m), abs(q.y) - 0.62)) - 0.13;
+        a = smoothstep(e, -e, d);
     } else {                                    // beam from the lamp
         float t = (1.0 - q.y) * 0.5;
         float w = mix(0.22, 0.95, t);

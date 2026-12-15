@@ -18,6 +18,8 @@ const LEAFY: f32 = 0.0;
 const PLAIN: f32 = 1.0;
 const SMOOTH: f32 = 2.0;
 const LAMP: f32 = 3.0;
+/// Added to the finish of eyes, which can close.
+const EYE: f32 = 0.25;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -503,6 +505,15 @@ pub fn fittings() -> Mesh {
 
 /// Krill, about one unit long, swimming towards +x. Params: how far along the
 /// body, how much it swings, how much it flaps, and the timing of the flap.
+impl Mesh {
+    /// Note how high each corner of an eye is, so that the lid can come down.
+    fn lids(&mut self, first: usize, y: f32, r: f32) {
+        for v in &mut self.v[first..] {
+            v.params = [0.0, 0.0, 0.0, ((v.pos[1] - y) / r * 0.5 + 0.5).clamp(0.0, 1.0)];
+        }
+    }
+}
+
 pub fn krill() -> Mesh {
     let mut m = Mesh::default();
     let shell = |finish: f32| Part { finish, ..BODY };
@@ -569,10 +580,12 @@ pub fn krill() -> Mesh {
         }
         // Big friendly eyes.
         let eye = vec3(0.275, 0.078, z * 0.100);
-        m.ball(eye, Vec3::splat(0.064), 14, shell(PLAIN), rgb(0xfffaf2));
+        let first = m.v.len();
+        m.ball(eye, Vec3::splat(0.064), 14, shell(PLAIN + EYE), rgb(0xfffaf2));
         let look = vec3(0.62, 0.30, z * 0.75).normalize();
-        m.ball(eye + look * 0.028, Vec3::splat(0.043), 12, shell(SMOOTH), rgb(0x182238));
-        m.ball(eye + look * 0.064 + vec3(0.0, 0.018, 0.0), Vec3::splat(0.013), 6, shell(SMOOTH), Vec3::ONE);
+        m.ball(eye + look * 0.028, Vec3::splat(0.043), 12, shell(SMOOTH + EYE), rgb(0x182238));
+        m.ball(eye + look * 0.064 + vec3(0.0, 0.018, 0.0), Vec3::splat(0.013), 6, shell(SMOOTH + EYE), Vec3::ONE);
+        m.lids(first, eye.y, 0.064);
     }
     m
 }
@@ -596,8 +609,10 @@ pub fn beetle() -> Mesh {
     );
     m.ball(vec3(0.36, 0.15, 0.0), vec3(0.15, 0.13, 0.17), 12, part(PLAIN), dark);
     for z in [-1.0, 1.0f32] {
-        m.ball(vec3(0.43, 0.21, z * 0.09), Vec3::splat(0.052), 8, part(PLAIN), rgb(0xfffaf2));
-        m.ball(vec3(0.466, 0.222, z * 0.104), Vec3::splat(0.030), 6, part(SMOOTH), dark);
+        let first = m.v.len();
+        m.ball(vec3(0.43, 0.21, z * 0.09), Vec3::splat(0.052), 10, part(PLAIN + EYE), rgb(0xfffaf2));
+        m.ball(vec3(0.466, 0.222, z * 0.104), Vec3::splat(0.030), 8, part(SMOOTH + EYE), dark);
+        m.lids(first, 0.21, 0.052);
         m.tube(4, 5, part(PLAIN), |v| vec3(0.44 + 0.17 * v, 0.23 + 0.14 * v - 0.06 * v * v, z * (0.04 + 0.14 * v)), |_| 0.014, |_, _, _| dark);
         for i in 0..3 {
             let first = m.v.len();
@@ -621,8 +636,10 @@ pub fn firefly() -> Mesh {
     // The lantern: finish 3 glows when the insect does.
     m.ball(vec3(-0.20, -0.05, 0.0), vec3(0.23, 0.14, 0.14), 14, part(LAMP), rgb(0xd8e35a));
     for z in [-1.0, 1.0f32] {
-        m.ball(vec3(0.38, 0.08, z * 0.08), Vec3::splat(0.050), 8, part(PLAIN), rgb(0xfffaf2));
-        m.ball(vec3(0.415, 0.09, z * 0.095), Vec3::splat(0.028), 6, part(SMOOTH), rgb(0x182238));
+        let first = m.v.len();
+        m.ball(vec3(0.38, 0.08, z * 0.08), Vec3::splat(0.050), 10, part(PLAIN + EYE), rgb(0xfffaf2));
+        m.ball(vec3(0.415, 0.09, z * 0.095), Vec3::splat(0.028), 8, part(SMOOTH + EYE), rgb(0x182238));
+        m.lids(first, 0.08, 0.050);
         m.tube(4, 4, part(PLAIN), |v| vec3(0.40 + 0.15 * v, 0.12 + 0.12 * v, z * (0.04 + 0.08 * v)), |_| 0.013, |_, _, _| dark);
         let first = m.v.len();
         m.ball(vec3(-0.02, 0.15, z * 0.26), vec3(0.15, 0.012, 0.24), 12, part(SMOOTH), rgb(0xd9f4ff));

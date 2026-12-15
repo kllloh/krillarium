@@ -78,6 +78,8 @@ pub struct Krill {
     pub vel: [f32; 3],
     pub phase: f32,
     pub placed: bool,
+    /// 0 awake, 1 fast asleep. Below 0 it has been startled.
+    pub sleep: f32,
 }
 impl Krill {
     fn new(mass: f64, age: f64, rng: &mut Rng) -> Self {
@@ -92,6 +94,7 @@ impl Krill {
             vel: [0.0; 3],
             phase: rng.f() * 6.28,
             placed: false,
+            sleep: 0.0,
         }
     }
 }
@@ -117,6 +120,8 @@ pub struct Bug {
     pub vel: [f32; 3],
     pub phase: f32,
     pub placed: bool,
+    /// 0 awake, 1 fast asleep. Below 0 it has been startled.
+    pub sleep: f32,
 }
 impl Bug {
     fn new(kind: BugKind, mass: f64, rng: &mut Rng) -> Self {
@@ -131,6 +136,7 @@ impl Bug {
             vel: [0.0; 3],
             phase: rng.f() * 6.28,
             placed: false,
+            sleep: 0.0,
         }
     }
 }
@@ -280,6 +286,22 @@ impl Sim {
         }
         let from_noon = (self.day.fract() * 24.0 - 12.0).abs();
         ((h / 2.0 - from_noon) / 1.2 + 0.5).clamp(0.0, 1.0)
+    }
+
+    /// The hours at which an animal rises and goes to bed. Most follow the lamp,
+    /// fireflies the dark, and each keeps slightly different hours. However
+    /// long the lamp is lit, everyone gets some sleep.
+    pub fn hours_of(&self, nocturnal: bool, lifespan: f64) -> (f64, f64) {
+        let half = (self.ctl.hours() / 2.0).clamp(4.0, 9.5);
+        let quirk = |k: f64| (lifespan * k).fract() * 2.0 - 1.0;
+        let (dawn, dusk) = (12.0 - half + quirk(7.13), 12.0 + half + 0.4 + quirk(11.7));
+        if nocturnal { (dusk, dawn) } else { (dawn, dusk) }
+    }
+    /// Is it bedtime for this animal?
+    pub fn bedtime(&self, nocturnal: bool, lifespan: f64) -> bool {
+        let (rise, bed) = self.hours_of(nocturnal, lifespan);
+        let h = self.day.fract() * 24.0;
+        if rise < bed { h < rise || h >= bed } else { h >= bed && h < rise }
     }
 
     /// How strongly each season is felt: spring, summer, autumn, winter.
@@ -987,6 +1009,27 @@ mod tests {
             let mean = |v: &[usize]| v.iter().sum::<usize>() as f64 / v.len() as f64;
             assert!(mean(&summer) > 5.0 && mean(&summer) > mean(&winter) * 1.5, "seed {seed}: {} {}", mean(&summer), mean(&winter));
         }
+    }
+
+    #[test]
+    fn everyone_sleeps_and_wakes_each_day() {
+        let mut s = Sim::new(1);
+        for lamp in [0.0, 0.5, 1.0] {
+            s.ctl.day_len = lamp;
+            for (nocturnal, id) in [(false, 31.7), (true, 18.2), (false, 55.03), (true, 29.9)] {
+                let asleep = (0..240).filter(|i| {
+                    s.day = 3.0 + *i as f64 / 240.0;
+                    s.bedtime(nocturnal, id)
+                });
+                let hours = asleep.count() as f64 / 10.0;
+                assert!((2.5..21.0).contains(&hours), "{lamp} {nocturnal}: {hours}");
+            }
+        }
+        s.ctl = Controls::default();
+        s.day = 3.5;
+        assert!(!s.bedtime(false, 31.7) && s.bedtime(true, 31.7));
+        s.day = 4.0;
+        assert!(s.bedtime(false, 31.7) && !s.bedtime(true, 31.7));
     }
 
     #[test]

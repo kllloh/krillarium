@@ -79,6 +79,8 @@ pub enum Look {
     Ring,
     Puff,
     Beam,
+    /// A drowsy letter z.
+    Zed,
 }
 
 #[repr(C)]

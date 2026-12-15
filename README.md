@@ -16,6 +16,10 @@ Carbon, oxygen, nutrients and water are never created or destroyed. They only mo
 - Warm water holds less oxygen and makes everything hungrier.
 - Beetles eat fallen litter. Fireflies sip from the ferns and glow after dark.
 
+### Day and night
+
+Krill and beetles are up by day and sleep at night. Krill sink towards the bottom and close their eyes; beetles tuck in by a fern. Fireflies sleep on the fronds by day and fly after dark. Each animal keeps slightly different hours, set by the lamp's day length, and its card says when it next sleeps or wakes. Tapping the glass wakes whoever is near. At 8x the nights pass too quickly to sleep, so everyone stays up. Sleep is for show: it does not change how much an animal eats.
+
 ### Seasons
 
 A year lasts 48 days, 12 for each season. The room warms and cools, so a heater setting that was right last month may not be right now.

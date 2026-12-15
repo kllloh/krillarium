@@ -283,17 +283,18 @@ impl Scene {
             self.add(Mote { look: Look::Star, v, size, grow: -size, life: 0.6, front: true, glow: 0.8, color: [1.0, 0.97, 0.8, 1.0], turn: a, ..mote(Way::Drift, on) });
         }
         let (x, y, z) = (at.x * R + C, at.z * R + C, at.y * RZ + CZ);
-        let scare = |pos: &[f32; 3], vel: &mut [f32; 3]| {
+        let scare = |pos: &[f32; 3], vel: &mut [f32; 3], sleep: &mut f32| {
             let d = [pos[0] - x, pos[1] - y, (pos[2] - z) * 0.5];
             let l = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt().max(1.0);
             if l < 70.0 {
+                *sleep = -2.0; // wide awake for a few seconds
                 for (v, d) in vel.iter_mut().zip(d) {
                     *v += d / l * (70.0 - l) * 1.1;
                 }
             }
         };
-        sim.krill.iter_mut().for_each(|k| scare(&k.pos, &mut k.vel));
-        sim.bugs.iter_mut().for_each(|b| scare(&b.pos, &mut b.vel));
+        sim.krill.iter_mut().for_each(|k| scare(&k.pos, &mut k.vel, &mut k.sleep));
+        sim.bugs.iter_mut().for_each(|b| scare(&b.pos, &mut b.vel, &mut b.sleep));
         true
     }
 
@@ -389,13 +390,19 @@ impl Scene {
 
         let mut rng = self.rng.clone();
         let gasping = sim.oxygen() < 0.4;
-        for k in &mut sim.krill {
+        // In time-lapse the nights flash by, so everyone stays up.
+        let naps = speed < 4.0;
+        let beds: Vec<bool> = sim.krill.iter().map(|k| naps && !gasping && sim.bedtime(false, k.lifespan)).collect();
+        for (k, bed) in sim.krill.iter_mut().zip(beds) {
+            let goal = bed as u8 as f32;
+            k.sleep = if k.placed { k.sleep + (goal - k.sleep).clamp(-dt * 0.7, dt * 0.5) } else { goal };
             self.swim(k, level, gasping, dt, &mut rng);
         }
         // Cold makes insects sluggish.
         let vigour = ((sim.temp as f32 - 6.0) / 14.0).clamp(0.15, 1.2);
-        for b in &mut sim.bugs {
-            self.roam(b, level, vigour, dt, &mut rng);
+        let beds: Vec<bool> = sim.bugs.iter().map(|b| naps && sim.bedtime(b.kind == BugKind::Firefly, b.lifespan)).collect();
+        for (b, bed) in sim.bugs.iter_mut().zip(beds) {
+            self.roam(b, level, vigour, bed, dt, &mut rng);
         }
         self.rng = rng;
         self.turn_heads(sim, dt);
@@ -423,13 +430,14 @@ impl Scene {
             }
             return;
         }
-        k.phase += dt * (5.0 + (k.vel[0].abs() + k.vel[1].abs()) * 0.3);
+        let sleep = k.sleep.max(0.0);
+        k.phase += dt * (5.0 + (k.vel[0].abs() + k.vel[1].abs()) * 0.3) * (1.0 - 0.9 * sleep);
         // Each krill wanders at its own changing pace, with a dart now and then,
         // and rises to gasp when air is short.
         let own = k.lifespan as f32;
         let pace = 23.0 + 18.0 * noise(own * 3.0, self.time * 0.25);
-        let dart = 1.0 + 2.2 * smooth(0.80, 0.90, noise(own * 5.0 + 40.0, self.time * 0.9));
-        let speed = pace * dart * if gasping { 0.5 } else { 1.0 };
+        let dart = 1.0 + 2.2 * (1.0 - sleep) * smooth(0.80, 0.90, noise(own * 5.0 + 40.0, self.time * 0.9));
+        let speed = pace * dart * if gasping { 0.5 } else { 1.0 } * (1.0 - 0.95 * sleep);
         let a = (noise(own * 7.0, self.time * 0.16) * 3.0 + own) * TAU;
         let lift = if gasping { (level - 4.0 - k.pos[2]) * 1.2 } else { (noise(own * 9.0, self.time * 0.30) - 0.5) * 44.0 };
         let mut want = [a.cos() * speed, a.sin() * speed, lift];
@@ -440,6 +448,9 @@ impl Scene {
             let far = home[0].hypot(home[1]).max(1.0);
             want = [home[0] / far * speed, home[1] / far * speed, (level - 18.0 - k.pos[2]) * 0.8];
         }
+        // Sleepers sink to a resting place just off the bottom, and hang there.
+        let bed = self.land.h(k.pos[0], k.pos[1]) + 6.0 + 12.0 * (own * 3.3).fract();
+        want[2] += (((bed - k.pos[2]) * 0.5).clamp(-13.0, 13.0) - want[2]) * sleep;
         for i in 0..3 {
             k.vel[i] += (want[i] - k.vel[i]) * (dt * 2.6).min(1.0);
         }
@@ -465,7 +476,7 @@ impl Scene {
         k.pos[2] = k.pos[2].min(level - 0.5);
     }
 
-    fn roam(&self, b: &mut Bug, level: f32, vigour: f32, dt: f32, rng: &mut Rng) {
+    fn roam(&self, b: &mut Bug, level: f32, vigour: f32, bedtime: bool, dt: f32, rng: &mut Rng) {
         let flies = b.kind == BugKind::Firefly;
         let free = |p: [f32; 3]| {
             let g = self.land.h(p[0], p[1]);
@@ -491,8 +502,9 @@ impl Scene {
         let own = b.lifespan as f32;
         let a = (noise(own * 7.0, b.phase * if flies { 0.35 } else { 0.22 }) * 3.0 + own) * TAU;
         // Beetles walk a little, then stop to chew.
-        let pace = vigour * if flies { 11.0 } else if noise(own, b.phase * 0.4) > 0.45 { 5.0 } else { 0.0 };
-        b.phase += dt * vigour;
+        let sleep = b.sleep.max(0.0);
+        let pace = vigour * if flies { 14.0 } else if noise(own, b.phase * 0.4) > 0.45 { 5.0 } else { 0.0 };
+        b.phase += dt * vigour * (1.0 - sleep);
         let mut want = [a.cos() * pace, a.sin() * pace, 0.0];
         if flies {
             let home = self.land.h(b.pos[0], b.pos[1]).max(level) + 10.0 + noise(own * 3.0, b.phase * 0.25) * 40.0;
@@ -503,6 +515,22 @@ impl Scene {
                 want[1] -= 3.0;
             }
         }
+        let mut goal = 0.0;
+        let mut drowse = 0.5;
+        if bedtime && b.sleep >= 0.0 {
+            // Off to bed: beetles under the nearest fern, fireflies up on one.
+            goal = 1.0;
+            let spot = self.perch(b, flies);
+            let d = [spot[0] - b.pos[0], spot[1] - b.pos[1], if flies { spot[2] - b.pos[2] } else { 0.0 }];
+            let far = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+            let pace = (far * 1.6).min(if flies { 26.0 } else { 9.0 }) * (1.0 - sleep * 0.8);
+            want = d.map(|v| v / far.max(0.1) * pace);
+            // It nods off wherever it is if it cannot get there.
+            if far > 3.0 {
+                drowse = 0.04;
+            }
+        }
+        b.sleep += (goal - b.sleep).clamp(-dt * 0.7, dt * drowse);
         for i in 0..3 {
             b.vel[i] += (want[i] - b.vel[i]) * (dt * 2.5).min(1.0);
         }
@@ -522,6 +550,26 @@ impl Scene {
         } else if b.pos[2] < level + 4.0 {
             b.pos[2] += dt * 20.0; // the pond has risen beneath it
         }
+    }
+
+    /// Where an insect goes to sleep.
+    fn perch(&self, b: &Bug, flies: bool) -> [f32; 3] {
+        let ferns = &self.land.ferns;
+        if ferns.is_empty() {
+            return b.pos;
+        }
+        let own = b.lifespan as f32;
+        let here = vec2((b.pos[0] - C) / R, (b.pos[1] - C) / R);
+        let (q, size) = if flies {
+            ferns[(own * 37.0) as usize % ferns.len()]
+        } else {
+            *ferns.iter().min_by(|a, b| a.0.distance_squared(here).total_cmp(&b.0.distance_squared(here))).unwrap()
+        };
+        let a = own * 9.0;
+        let frond = 0.205 * size * self.grown[0];
+        let at = q + vec2(a.cos(), a.sin()) * if flies { frond * 0.5 } else { 0.05 + 0.03 * (own * 5.0).fract() };
+        let up = if flies { frond * 0.54 + 0.012 } else { 0.0 };
+        [at.x * R + C, at.y * R + C, (self.land.base(q) + up).max(self.land.base(at) + 0.036) * RZ + CZ]
     }
 
     /// Ease each creature's heading towards the way it is moving.
@@ -571,6 +619,17 @@ impl Scene {
                 if let Some(m) = self.motes.last_mut() {
                     m.size *= 0.55;
                 }
+            }
+        }
+        // Sleepers breathe out the odd z. Never so many that it looks like snow.
+        let nose = |p: [f32; 3]| to_globe(p) + Vec3::Y * 0.05;
+        let asleep: Vec<Vec3> = sim.krill.iter().filter(|k| k.sleep > 0.9).map(|k| nose(k.pos)).chain(sim.bugs.iter().filter(|b| b.sleep > 0.9).map(|b| nose(b.pos))).collect();
+        if !asleep.is_empty() && self.rng.f() < dt * (asleep.len() as f32 * 0.16).min(4.0) {
+            let at = asleep[(self.rng.f() * asleep.len() as f32) as usize % asleep.len()];
+            if at.length() < 0.90 {
+                let v = Vec3::Y * 0.055 + RIGHT * self.rng.range(0.005, 0.03);
+                let turn = self.rng.range(-0.25, 0.25);
+                self.add(Mote { look: Look::Zed, v, size: 0.010, grow: 0.016, life: 2.4, glow: 0.6, color: [0.86, 0.94, 1.0, 0.9], turn, ..mote(Way::Drift, at) });
             }
         }
         for p in sim.deaths.drain(..) {
@@ -766,18 +825,21 @@ impl Scene {
         for (n, k) in sim.krill.iter().enumerate().filter(|(_, k)| k.placed) {
             let d = self.facing.get(n).map_or(RIGHT, |d| d.1);
             let size = krill_size(k);
-            let p = to_globe(k.pos);
-            f.krill.push(Creature { pos: [p.x, p.y, p.z, size], dir: [d.x, d.y, d.z, k.phase], tint: [1.0 - smooth(0.2, 0.75, k.health as f32), 0.0, 0.0, 0.0] });
+            let nap = k.sleep.max(0.0);
+            let p = to_globe(k.pos) + Vec3::Y * 0.005 * nap * (self.time * 1.1 + k.lifespan as f32 * 9.0).sin();
+            f.krill.push(Creature { pos: [p.x, p.y, p.z, size], dir: [d.x, d.y, d.z, k.phase], tint: [1.0 - smooth(0.2, 0.75, k.health as f32), 0.0, 0.0, self.lids(k.lifespan, nap)] });
         }
         for (n, b) in sim.bugs.iter().enumerate().filter(|(_, b)| b.placed) {
             let d = self.facing.get(sim.krill.len() + n).map_or(RIGHT, |d| d.1);
             let p = to_globe(b.pos);
+            let nap = b.sleep.max(0.0);
+            let lids = self.lids(b.lifespan, nap);
             let grown = 0.7 + 0.3 * smooth(0.05, 0.22, b.mass as f32);
             if b.kind == BugKind::Beetle {
-                f.beetles.push(Creature { pos: [p.x, p.y - 0.002, p.z, 0.062 * grown], dir: [d.x, 0.0, d.z, b.phase], tint: [0.0, 1.0, 0.0, 0.0] });
+                f.beetles.push(Creature { pos: [p.x, p.y - 0.002, p.z, 0.062 * grown], dir: [d.x, 0.0, d.z, b.phase], tint: [0.0, 1.0, 0.0, lids] });
             } else {
-                let on = lantern(b) * (0.15 + 0.85 * dark);
-                f.fireflies.push(Creature { pos: [p.x, p.y, p.z, 0.050 * grown], dir: [d.x, d.y * 0.4, d.z, b.phase], tint: [0.0, 2.0, on, 0.0] });
+                let on = lantern(b) * (0.15 + 0.85 * dark) * (1.0 - nap);
+                f.fireflies.push(Creature { pos: [p.x, p.y, p.z, 0.050 * grown], dir: [d.x, d.y * 0.4, d.z, b.phase], tint: [0.0, 2.0, on, lids] });
                 if on > 0.05 {
                     let at = p - d * 0.01;
                     f.sparks[2].push(Spark::new(Look::Glow, at, 0.10, [0.80, 1.0, 0.30, 0.85 * on * dark], 0.0, 1.0, 1.0));
@@ -812,6 +874,12 @@ impl Scene {
             f.sparks[layer].push(Spark::new(m.look, m.p, size, c, turn, stretch, m.glow));
         }
         f
+    }
+
+    /// How closed the eyes are: sleep, plus 2 during a blink.
+    fn lids(&self, own: f64, nap: f32) -> f32 {
+        let beat = (self.time * 0.27 + own as f32 * 7.7).fract();
+        if nap < 0.05 && beat < 0.035 { 2.0 } else { nap }
     }
 
     /// Particles that follow a fixed pattern: dust, algae, dew and weather.
@@ -930,6 +998,37 @@ mod tests {
                 }
             }
             assert!(seen > 0);
+        }
+    }
+
+    #[test]
+    fn animals_sleep_and_wake() {
+        for seed in 0..4 {
+            let mut sim = Sim::new(seed);
+            let mut sc = Scene::new(seed);
+            let moved = |sim: &mut Sim, sc: &mut Scene, hour: f64| {
+                sim.day = 2.0 + hour / 24.0;
+                (0..1500).for_each(|_| sc.animate(sim, 1.0 / 60.0, 1.0));
+                let was: Vec<_> = sim.krill.iter().map(|k| k.pos).chain(sim.bugs.iter().map(|b| b.pos)).collect();
+                (0..120).for_each(|_| sc.animate(sim, 1.0 / 60.0, 1.0));
+                let now: Vec<_> = sim.krill.iter().map(|k| k.pos).chain(sim.bugs.iter().map(|b| b.pos)).collect();
+                let far: Vec<f32> = was.iter().zip(&now).map(|(a, b)| (a[0] - b[0]).hypot(a[1] - b[1])).collect();
+                let n = sim.krill.len();
+                let flies: Vec<f32> = sim.bugs.iter().zip(&far[n..]).filter(|(b, _)| b.kind == BugKind::Firefly).map(|(_, d)| *d).collect();
+                (far[..n].iter().sum::<f32>() / n as f32, flies.iter().sum::<f32>() / flies.len() as f32)
+            };
+            let (krill_day, flies_day) = moved(&mut sim, &mut sc, 12.0);
+            assert!(sim.krill.iter().all(|k| k.sleep <= 0.0));
+            assert!(sim.bugs.iter().all(|b| (b.sleep > 0.8) == (b.kind == BugKind::Firefly)), "{:?}", sim.bugs.iter().map(|b| (b.kind, b.sleep)).collect::<Vec<_>>());
+            let (krill_night, flies_night) = moved(&mut sim, &mut sc, 0.5);
+            assert!(sim.krill.iter().all(|k| k.sleep > 0.9));
+            println!("{seed}: krill {krill_day:.1} by day, {krill_night:.1} by night; fireflies {flies_day:.1}, {flies_night:.1}");
+            assert!(krill_day > krill_night * 4.0 && flies_night > flies_day * 4.0);
+            // A tap wakes those nearby, and they settle again.
+            sc.tap(MID_X + 20.0, MID_Y + 60.0, &mut sim);
+            assert!(sim.krill.iter().any(|k| k.sleep < 0.0));
+            (0..600).for_each(|_| sc.animate(&mut sim, 1.0 / 60.0, 1.0));
+            assert!(sim.krill.iter().all(|k| k.sleep > 0.9));
         }
     }
 

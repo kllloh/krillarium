@@ -80,6 +80,10 @@ struct Body {
     rest: f64,
     /// How near it is to the size at which it lays.
     ripe: f64,
+    asleep: bool,
+    /// When it rises and goes to bed, and the time now.
+    hours: (f64, f64),
+    now: f64,
 }
 impl Body {
     fn old(&self) -> bool {
@@ -90,6 +94,13 @@ impl Body {
     }
     fn stage(&self, young: &str) -> String {
         if self.old() { "elder" } else if self.small() { "small for its age" } else if self.ripe < 0.45 { young } else if self.ripe < 1.0 { "growing" } else { "adult" }.into()
+    }
+    /// When it next wakes or goes to bed, and how far off that is.
+    fn next(&self) -> Row {
+        let (rise, bed) = self.hours;
+        let (name, from, to) = if self.asleep { ("Wakes", bed, rise) } else { ("Sleeps", rise, bed) };
+        let through = (self.now - from).rem_euclid(24.0) / (to - from).rem_euclid(24.0).max(0.1);
+        row(name, format!("{:02}:{:02}", to as i32, (to.fract() * 6.0) as i32 * 10), through.min(1.0), true)
     }
     fn rows(&self) -> Vec<Row> {
         let eggs = match () {
@@ -104,6 +115,7 @@ impl Body {
             share("Size", self.size.min(1.0), 0.0),
             row("Age", format!("{days} day{}", if days == 1 { "" } else { "s" }), self.age / self.lifespan, !self.old()),
             row("Eggs", eggs, self.ripe.min(1.0) * (1.0 - self.rest.max(0.0) / 10.0), true),
+            self.next(),
         ]
     }
 }
@@ -130,6 +142,9 @@ pub fn card(sim: &Sim, scene: &Scene, s: Subject) -> Option<Card> {
                 lifespan: k.lifespan,
                 rest: k.rest,
                 ripe: k.mass / KRILL_LAYS,
+                asleep: k.sleep > 0.5,
+                hours: sim.hours_of(false, id),
+                now: sim.day.fract() * 24.0,
             };
             let trouble = match () {
                 _ if sim.krill_harm().0 > 0.05 => Some("Gasping. The pond needs more oxygen."),
@@ -140,6 +155,8 @@ pub fn card(sim: &Sim, scene: &Scene, s: Subject) -> Option<Card> {
                 _ => None,
             };
             let calm = match () {
+                _ if body.asleep => "Asleep near the bottom until morning.",
+                _ if k.sleep < -0.1 => "Startled awake!",
                 _ if body.old() => "Slowing down after a long life.",
                 _ if body.small() => "Food has been scarce, but it is eating now.",
                 _ if body.ripe < 0.45 => "Newly hatched and eating all it can.",
@@ -151,6 +168,7 @@ pub fn card(sim: &Sim, scene: &Scene, s: Subject) -> Option<Card> {
         }
         Subject::Bug(id) => {
             let b = sim.bugs.iter().find(|b| b.lifespan == id)?;
+            let beetle = b.kind == BugKind::Beetle;
             let body = Body {
                 health: b.health,
                 fed: ramp(b.mass, 0.03, 0.18),
@@ -159,8 +177,10 @@ pub fn card(sim: &Sim, scene: &Scene, s: Subject) -> Option<Card> {
                 lifespan: b.lifespan,
                 rest: b.rest,
                 ripe: b.mass / BUG_LAYS,
+                asleep: b.sleep > 0.5,
+                hours: sim.hours_of(!beetle, id),
+                now: sim.day.fract() * 24.0,
             };
-            let beetle = b.kind == BugKind::Beetle;
             let [cold, hot, wet, winter] = sim.bug_harm();
             let trouble = match () {
                 _ if cold > 0.05 => Some("Too cold. Raise the heater."),
@@ -172,10 +192,13 @@ pub fn card(sim: &Sim, scene: &Scene, s: Subject) -> Option<Card> {
                 _ => None,
             };
             let calm = match () {
+                _ if body.asleep => if beetle { "Asleep by a fern until morning." } else { "Asleep on a fern until dusk." },
+                _ if b.sleep < -0.1 => "Startled awake!",
+                _ if b.sleep > 0.02 => "Yawning, and off to bed.",
                 _ if body.old() => "Slowing down after a long life.",
                 _ if !beetle && scene.darkness() > 0.5 => "Glowing to find company.",
                 _ if beetle => "Clearing up fallen litter.",
-                _ => "Sipping from the ferns until dark.",
+                _ => "Sipping from the ferns.",
             };
             let kind = if beetle { "Beetle" } else { "Firefly" };
             Card { title: name(id), kind, sub: format!("{kind}, {}", body.stage("young")), rows: body.rows(), line: trouble.unwrap_or(calm), happy: trouble.is_none() }
