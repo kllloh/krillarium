@@ -36,6 +36,13 @@ impl Rng {
         self.0 ^= self.0 << 17;
         (self.0 >> 40) as f32 / (1u64 << 24) as f32
     }
+    /// A separate stream, so that using more or less of it changes nothing else.
+    pub fn fork(&mut self) -> Rng {
+        self.f();
+        let mut r = Rng::new(self.0);
+        r.f();
+        r
+    }
     pub fn range(&mut self, a: f32, b: f32) -> f32 {
         a + (b - a) * self.f()
     }

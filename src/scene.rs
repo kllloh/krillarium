@@ -4,7 +4,7 @@
 //! Creatures live in creature space and particles in globe space; see `land`.
 
 use crate::gfx::{Creature, Eye, Frame, Look, Spark, RIGHT as AHEAD};
-use crate::land::{noise, smooth, to_globe, Land, C, CZ, R, RZ, SPAN};
+use crate::land::{noise, smooth, to_globe, Land, C, CZ, R, RZ, SPAN, Stone};
 use crate::shop::{Item, Trinket};
 use crate::sim::{Bug, BugKind, Krill, Rng, Sim};
 use crate::stats::Subject;
@@ -67,6 +67,14 @@ pub enum Flourish {
     Hatch,
     Skim,
     Prune,
+}
+
+/// Something the Remove tool can take away.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Removal {
+    Decor(usize),
+    Stone(usize),
+    Plant(Vec2),
 }
 
 pub struct Scene {
@@ -238,13 +246,48 @@ impl Scene {
 
     /// The living thing at a picture point. Animals win over what they are on.
     pub fn pick(&self, px: f32, py: f32, zoom: f32, sim: &Sim) -> Option<Subject> {
+        self.find(px, py, zoom, sim, true)
+    }
+    /// What the Remove tool would take from a picture point, and a ring for it.
+    pub fn removable(&self, px: f32, py: f32, zoom: f32, sim: &Sim) -> Option<(Removal, Vec3, f32)> {
+        let found = self.find(px, py, zoom, sim, false);
+        let l = &self.land;
+        let plant = match found {
+            Some(Subject::Decor(i)) => {
+                let (p, r) = self.around(Subject::Decor(i), sim)?;
+                return Some((Removal::Decor(i), p, r));
+            }
+            Some(Subject::Fern(i)) => Some(l.ferns[i].0),
+            Some(Subject::Weed(i)) => Some(l.weeds[i].0),
+            Some(Subject::Shroom(i)) => Some(l.shrooms[i]),
+            Some(Subject::Flower(i)) => Some(l.flowers[i].0),
+            _ => None,
+        };
+        if let (Some(q), Some((p, r))) = (plant, found.and_then(|s| self.around(s, sim))) {
+            return Some((Removal::Plant(q), p, r));
+        }
+        let q = vec2(px - MID_X, MID_Y - py) / RS;
+        let mut p = self.eye.right * q.x + self.eye.up * q.y + self.eye.view * (1.0 - q.length_squared()).max(0.0).sqrt() * 0.99;
+        for _ in 0..200 {
+            let inside = |s: &&Stone| ((p - s.at) / vec3(s.r, s.tall, s.r)).length() < 1.03;
+            if let Some(s) = l.stones.iter().find(inside) {
+                return Some((Removal::Stone(s.id), s.at, s.r * 1.08));
+            }
+            p -= self.eye.view * 0.01;
+            if p.length() > 1.0 || p.y < l.base(vec2(p.x, p.z)) {
+                break;
+            }
+        }
+        None
+    }
+    fn find(&self, px: f32, py: f32, zoom: f32, sim: &Sim, alive: bool) -> Option<Subject> {
         let at = vec2(px, py);
         // Is there a stone or a bank between it and the viewer?
         let hidden = |p: Vec3| {
             (1..20).map(|i| p + self.eye.view * (0.03 + i as f32 * 0.03)).take_while(|q| q.length() < 1.0).any(|q| self.floor(q) > q.y + 0.01)
         };
         let l = &self.land;
-        let animals = sim.krill.iter().map(|k| Subject::Krill(k.lifespan)).chain(sim.bugs.iter().map(|b| Subject::Bug(b.lifespan)));
+        let animals = sim.krill.iter().map(|k| Subject::Krill(k.lifespan)).chain(sim.bugs.iter().map(|b| Subject::Bug(b.lifespan))).filter(|_| alive);
         let small = (0..l.shrooms.len()).map(Subject::Shroom).chain((0..l.flowers.len()).map(Subject::Flower));
         let plants = (0..l.ferns.len()).map(Subject::Fern).chain((0..l.weeds.len()).map(Subject::Weed));
         // Small things get a little extra room for fingers.
@@ -300,7 +343,18 @@ impl Scene {
             None => self.land.trinkets.push(Trinket { item, at, turn }),
         }
         self.land.rearranged();
-        let foot = item.info().foot;
+        self.dust(at, item.info().foot);
+    }
+    /// Where a picture point meets a level plane. A brush works on the plane
+    /// it first touched, so that it does not climb the hill it is making.
+    pub fn on_plane(&self, px: f32, py: f32, height: f32) -> Vec2 {
+        let q = vec2(px - MID_X, MID_Y - py) / RS;
+        let p = self.eye.right * q.x + self.eye.up * q.y;
+        let p = p + self.eye.view * (height - p.y) / self.eye.view.y;
+        vec2(p.x, p.z).clamp_length_max(0.97)
+    }
+    /// A puff of sand and a few stars.
+    pub fn dust(&mut self, at: Vec2, foot: f32) {
         for i in 0..12 {
             let a = i as f32 / 12.0 * TAU;
             let d = vec3(a.cos(), 0.0, a.sin());
@@ -502,7 +556,8 @@ impl Scene {
         // Turn back towards open water before reaching the glass or the bank.
         let ahead = [0, 1, 2].map(|i| k.pos[i] + k.vel[i] * 0.7);
         if !free(ahead) {
-            let home = vec2(146.0 + 24.0 * a.sin() - k.pos[0], 136.0 + 24.0 * a.cos() - k.pos[1]).normalize_or_zero();
+            let pool = self.land.pool * R + C;
+            let home = vec2(pool.x + 24.0 * a.sin() - k.pos[0], pool.y + 24.0 * a.cos() - k.pos[1]).normalize_or_zero();
             let going = vec2(k.vel[0], k.vel[1]).normalize_or_zero();
             // Look all round, and take the clear way that best suits both
             // where it would like to be and the way it is already going.
@@ -556,14 +611,18 @@ impl Scene {
         if !free(k.pos) {
             let home = match self.land.block_at(k.pos[0], k.pos[1]) {
                 Some((x, y)) => [k.pos[0] - x + 0.1, k.pos[1] - y],
-                None => [146.0 - k.pos[0], 136.0 - k.pos[1]],
+                None => {
+                    let pool = self.land.pool * R + C;
+                    let (x, y) = self.land.refuge(k.pos[0], k.pos[1], |h| h < level - 12.0).filter(|p| (p.0 - k.pos[0]).hypot(p.1 - k.pos[1]) > 1.0).unwrap_or((pool.x, pool.y));
+                    [x - k.pos[0], y - k.pos[1]]
+                }
             };
             let far = home[0].hypot(home[1]).max(1.0);
             for i in 0..2 {
                 k.pos[i] += home[i] / far * 22.0 * dt;
             }
             if k.pos[2] < self.land.h(k.pos[0], k.pos[1]) + 3.2 {
-                k.pos[2] += 22.0 * dt;
+                k.pos[2] += 60.0 * dt;
             }
         }
         // The pond may have dropped; sink with it rather than sit in the air.
@@ -652,8 +711,20 @@ impl Scene {
                 b.pos[1] += dy / far * dt * 12.0;
             }
         }
+        if !flies && self.land.h(b.pos[0], b.pos[1]) <= level + 1.0 {
+            // The ground has sunk into the pond: paddle to the nearest shore.
+            if let Some((x, y)) = self.land.refuge(b.pos[0], b.pos[1], |h| h > level + 3.0) {
+                let (dx, dy) = (x - b.pos[0], y - b.pos[1]);
+                let far = dx.hypot(dy).max(0.1);
+                b.pos[0] += dx / far * dt * 16.0;
+                b.pos[1] += dy / far * dt * 16.0;
+            }
+        }
+        if flies && b.pos[2] < self.land.h(b.pos[0], b.pos[1]) + 4.0 {
+            b.pos[2] += dt * 60.0; // a hill has risen beneath it
+        }
         if !flies {
-            let g = self.land.h(b.pos[0], b.pos[1]);
+            let g = self.land.h(b.pos[0], b.pos[1]).max(level - 2.0);
             b.pos[2] += (g - b.pos[2]) * (dt * 8.0).min(1.0);
         } else if b.pos[2] < level + 4.0 {
             b.pos[2] += dt * 20.0; // the pond has risen beneath it

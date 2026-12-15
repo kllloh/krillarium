@@ -291,7 +291,8 @@ pub fn water(land: &Land) -> Mesh {
 /// Solid things that get a drawn outline: stones, moss cushions, mushrooms.
 pub fn props(land: &Land) -> Mesh {
     let mut m = Mesh::default();
-    for (k, s) in land.stones.iter().enumerate() {
+    for s in &land.stones {
+        let k = s.id;
         let seed = k as f32 * 13.7;
         let tone = rgb(0x8fa0a4).lerp(rgb(0xb09a9a), (k % 3) as f32 * 0.4);
         m.surface(
@@ -314,7 +315,9 @@ pub fn props(land: &Land) -> Mesh {
     let mut rng = Rng::new(land.seed ^ 0x77);
     let mut cushions = 0;
     for _ in 0..6000 {
+        // Each has its own luck, so a change in one place leaves the rest alone.
         let q = land.anywhere(&mut rng);
+        let mut rng = rng.fork();
         if cushions >= 170 || !land.grows(q, 0.03) {
             continue;
         }
@@ -437,7 +440,11 @@ pub fn flora(land: &Land) -> [Mesh; 3] {
     let weeds = std::mem::take(&mut m);
     let (mut blades, mut fallen) = (0, 0);
     for _ in 0..24000 {
+        if fallen >= 190 && blades >= 1500 {
+            break;
+        }
         let q = land.anywhere(&mut rng);
+        let mut rng = rng.fork();
         if !land.grows(q, 0.0) {
             continue;
         }
@@ -684,6 +691,24 @@ pub const SQUARE_INDEX: [u16; 6] = [0, 1, 2, 0, 2, 3];
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "timing"]
+    fn rebuild_cost() {
+        let mut l = Land::new(3);
+        l.sculpt(crate::land::Brush::Raise, l.pool, 0.3, 0.05).unwrap();
+        let time = |name: &str, f: &mut dyn FnMut()| {
+            let t = std::time::Instant::now();
+            (0..10).for_each(|_| f());
+            println!("COST {name} {:.1} ms", t.elapsed().as_secs_f64() * 100.0);
+        };
+        time("land", &mut || drop(land(&l)));
+        time("water", &mut || drop(water(&l)));
+        time("props", &mut || drop(props(&l)));
+        time("flora", &mut || drop(flora(&l)));
+        time("settle", &mut || l.resettle());
+        time("stroke", &mut || l.sculpt(crate::land::Brush::Raise, l.pool, 0.3, 0.001).unwrap());
+    }
 
     #[test]
     fn models_are_sound() {

@@ -173,6 +173,7 @@ struct World {
     seed: u64,
     /// Which arrangement of trinkets this shows.
     rev: u32,
+    ground_rev: u32,
     land: Model,
     water: Model,
     props: Model,
@@ -328,6 +329,15 @@ impl Gfx {
     /// Build the landscape's models, unless they are already here.
     fn settle(&mut self, ctx: &mut dyn RenderingBackend, land: &Land) {
         if let Some(w) = self.world.as_mut().filter(|w| w.seed == land.seed) {
+            if w.ground_rev != land.ground_rev {
+                for m in [w.land, w.water] {
+                    ctx.delete_buffer(m.vb);
+                    ctx.delete_buffer(m.ib);
+                }
+                w.ground_rev = land.ground_rev;
+                w.land = upload(ctx, &models::land(land));
+                w.water = upload(ctx, &models::water(land));
+            }
             if w.rev != land.rev {
                 for m in [w.props].into_iter().chain(w.flora).chain(w.decor.drain(..)) {
                     ctx.delete_buffer(m.vb);
@@ -349,6 +359,7 @@ impl Gfx {
         self.world = Some(World {
             seed: land.seed,
             rev: land.rev,
+            ground_rev: land.ground_rev,
             decor: land.trinkets.iter().map(|t| upload(ctx, &models::decoration(land, t))).collect(),
             land: upload(ctx, &models::land(land)),
             water: upload(ctx, &models::water(land)),

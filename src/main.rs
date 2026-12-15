@@ -281,6 +281,11 @@ async fn shot(mut screen: Screen, path: &str) {
         app.furnish();
         (0..200).for_each(|_| app.update(1.0 / 60.0));
     }
+    if std::env::args().any(|a| a == "--sculpt") {
+        app.landscape();
+        app.tool = Some(ui::Tool::Remove);
+        (0..200).for_each(|_| app.update(1.0 / 60.0));
+    }
     if std::env::args().any(|a| a == "--shop") {
         app.shop = true;
     }

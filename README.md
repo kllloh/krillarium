@@ -29,7 +29,21 @@ A healthy tank earns pearls: 8 a day while thriving, 4 while stable and 2 while 
 | Treasure chest | 50 | | |
 | Castle | 90 | | |
 
-Choose a decoration, then click a spot for it, on land or under water. It snaps to the nearest place with room. Click it again later to move it or return it for a full refund. Krill swim round the solid ones. Decorations do not change the ecosystem; upgrades do.
+Choose a decoration, then click a spot for it, on land or under water. It snaps to the nearest place with room. Click it again later to move it or remove it for a full refund. Krill swim round the solid ones. Decorations do not change the ecosystem; upgrades do.
+
+### Shaping the land
+
+Press **Build** for the tools. They are free, and they change how the tank looks, not its ecosystem.
+
+| Tool | What it does |
+| --- | --- |
+| Raise, Lower | Hold on the ground to build hills and islands, or to dig pools and channels |
+| Smooth | Hold to soften slopes |
+| Remove | Click a decoration (full refund), stone or plant to take it away |
+| Small, Medium, Large | Size of the brush |
+| Undo, Reset | Take back the last change to the land, or all of them |
+
+Plants follow the ground: flooded ferns go and new ones root on dry earth, and waterweed does the same under water. A plant you remove grows elsewhere if there is room. Some deep water and some dry land always remain, so every animal has a home. While a brush is in hand, drag outside the ground or use `Q` and `E` to turn the globe.
 
 ### Day and night
 
@@ -71,7 +85,7 @@ Tap bare glass or open water to startle whatever is near. Hover over any control
 | Drag, arrow keys when zoomed in | Look around |
 | `0` | See the whole globe |
 | `Space`, `1` `2` `3` | Pause and speed |
-| `Esc` | Close a card |
+| `Esc` | Close a card, the shop or the tools |
 | `M` | Sound on or off |
 | `F` | Full screen |
 
@@ -113,7 +127,7 @@ If a computer cannot keep up, the game lowers the resolution of the picture, but
 | `src/decor.rs` | The models for decorations |
 | `src/stats.rs` | What each animal's and plant's card says |
 | `src/scene.rs` | How creatures move, and every particle |
-| `src/land.rs` | The shape of the land and where plants grow |
+| `src/land.rs` | The shape of the land, the tools that change it, and where plants grow |
 | `src/models.rs` | Builds the 3D models |
 | `src/shaders.rs` | Lighting, water, glass and particle drawings |
 | `src/gfx.rs` | Draws each frame on the graphics card |

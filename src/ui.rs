@@ -4,7 +4,8 @@
 use crate::audio::{Cue, Mix};
 use crate::canvas::*;
 use crate::gfx::{Eye, Frame, Look, Spark};
-use crate::scene::{Flourish, Scene, RS, VIEW_H, VIEW_W};
+use crate::land::{Brush, Shape};
+use crate::scene::{Flourish, Scene, RS, VIEW_H, VIEW_W, Removal};
 use crate::shop::{Item, Trinket, GEAR, MAX_TRINKETS};
 use crate::sim::{Mood, Sample, Sim};
 use crate::stats::{self, Subject};
@@ -49,6 +50,21 @@ struct Placing {
     /// The trinket being moved, if it is not new.
     moving: Option<usize>,
 }
+/// The tools for changing the landscape.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Tool {
+    Ground(Brush),
+    Remove,
+}
+/// A brush held down on the ground.
+struct Stroke {
+    /// Height of the plane it works on.
+    plane: f32,
+    last: f32,
+    settled: f32,
+}
+const BRUSHES: [(&str, f32); 3] = [("Small", 0.14), ("Medium", 0.22), ("Large", 0.33)];
+const BUILD_W: f32 = 302.0;
 /// What a new player starts with.
 const PURSE: f64 = 25.0;
 const SHOP_W: f32 = 316.0;
@@ -95,6 +111,12 @@ pub struct App {
     pub pearls: f64,
     pub shop: bool,
     placing: Option<Placing>,
+    /// The tool in hand, while building.
+    pub tool: Option<Tool>,
+    brush: usize,
+    stroke: Option<Stroke>,
+    /// The landscape before each of the last few changes.
+    undo: Vec<Shape>,
 }
 
 impl App {
@@ -127,6 +149,10 @@ impl App {
             pearls: PURSE,
             shop: false,
             placing: None,
+            tool: None,
+            brush: 1,
+            stroke: None,
+            undo: vec![],
         }
     }
 
@@ -137,6 +163,7 @@ impl App {
         for t in &self.scene.land.trinkets {
             s += &format!("decor {} {} {} {}\n", t.item as u8, t.at.x, t.at.y, t.turn);
         }
+        s += &self.scene.land.shape.to_text();
         s + &self.sim.to_text()
     }
     pub fn from_text(text: &str) -> Option<Self> {
@@ -168,11 +195,20 @@ impl App {
                     }
                     app.scene.land.trinkets.push(Trinket { item, at, turn: n[2] });
                 }
+                ["ground", hex] => app.scene.land.shape.read_ground(hex)?,
+                ["gone", bits] => app.scene.land.shape.gone = bits.parse().ok()?,
+                ["dug", x, y] => {
+                    let at = macroquad::math::vec2(x.parse().ok()?, y.parse().ok()?);
+                    if !(at.length() <= 1.0) {
+                        return None;
+                    }
+                    app.scene.land.shape.dig(at);
+                }
                 _ => break,
             }
             rest = more;
         }
-        app.scene.land.rearranged();
+        app.scene.land.resettle();
         app.sim = Sim::from_text(rest)?;
         app.sim.gear = gear;
         app.say("Welcome back. The tank waited for you.");
@@ -266,12 +302,91 @@ impl App {
     /// Two fingers are down, so this is not a tap or a drag.
     pub fn forget_press(&mut self) {
         self.grab = None;
+        self.end_stroke();
     }
     /// Escape: put away whatever is open.
     pub fn close_card(&mut self) {
         self.watch = None;
         self.shop = false;
         self.placing = None;
+        self.end_stroke();
+        self.tool = None;
+    }
+    fn keep_for_undo(&mut self) {
+        self.undo.push(self.scene.land.shape.clone());
+        if self.undo.len() > 30 {
+            self.undo.remove(0);
+        }
+    }
+    fn end_stroke(&mut self) {
+        if self.stroke.take().is_some() {
+            self.scene.land.resettle();
+            self.changed = true;
+            self.cues.push(Cue::Plip);
+        }
+    }
+    /// Work the ground under a picture point with the brush that is down.
+    fn brush_at(&mut self, x: f32, y: f32) {
+        let (Some(Tool::Ground(brush)), Some(s)) = (self.tool, &mut self.stroke) else { return };
+        let dt = (self.clock - s.last).clamp(0.0, 0.05);
+        s.last = self.clock;
+        let q = self.scene.on_plane(x, y, s.plane);
+        let done = self.scene.land.sculpt(brush, q, BRUSHES[self.brush].1, dt);
+        // Rebuilding the models is the slow part, so not on every frame.
+        if self.clock - s.settled > 0.10 {
+            s.settled = self.clock;
+            self.scene.land.resettle();
+        }
+        if let Err(why) = done {
+            self.say(why);
+        }
+    }
+    /// Take away whatever is at a picture point.
+    fn remove_at(&mut self, x: f32, y: f32) {
+        let Some((what, p, r)) = self.scene.removable(x, y, self.zoom, &self.sim) else {
+            self.say("Nothing to remove there. Try a decoration, a stone or a plant.");
+            return;
+        };
+        match what {
+            Removal::Decor(i) => self.give_back(i),
+            Removal::Stone(id) => {
+                self.keep_for_undo();
+                self.scene.land.shape.gone |= 1 << id;
+                self.say("The stone is gone. Undo brings it back.");
+            }
+            Removal::Plant(q) => {
+                self.keep_for_undo();
+                self.scene.land.shape.dig(q);
+                self.say("Dug up. If there is room, it takes root elsewhere.");
+            }
+        }
+        self.scene.land.resettle();
+        self.scene.dust(macroquad::math::vec2(p.x, p.z), r.min(0.15));
+        self.changed = true;
+        self.cues.push(Cue::Splash);
+    }
+    /// Take a decoration away for a full refund.
+    fn give_back(&mut self, i: usize) {
+        let t = self.scene.land.trinkets.remove(i);
+        let info = t.item.info();
+        self.pearls += info.price;
+        self.scene.land.rearranged();
+        self.scene.dust(t.at, info.foot);
+        self.watch = None;
+        self.changed = true;
+        self.say(format!("Removed. You get {:.0} pearls back.", info.price));
+    }
+    /// Shape some ground, for pictures and tests.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn landscape(&mut self) {
+        let pool = self.scene.land.pool;
+        for (brush, q, size, n) in [(Brush::Raise, pool, 0.26, 32), (Brush::Lower, macroquad::math::vec2(-0.35, -0.30), 0.30, 30), (Brush::Raise, macroquad::math::vec2(-0.1, -0.62), 0.28, 14)] {
+            for _ in 0..n {
+                let _ = self.scene.land.sculpt(brush, q, size, 0.05);
+            }
+        }
+        self.scene.land.shape.gone = 1;
+        self.scene.land.resettle();
     }
     /// Try to set down what is being placed at a picture point.
     fn set_down(&mut self, x: f32, y: f32) {
@@ -286,7 +401,7 @@ impl App {
                 self.placing = None;
                 self.changed = true;
                 self.cues.extend([Cue::Splash, Cue::Chime]);
-                self.say(if p.moving.is_some() { "That looks good there." } else { "A fine addition. Click it to move or return it." });
+                self.say(if p.moving.is_some() { "That looks good there." } else { "A fine addition. Click it to move or remove it." });
             }
             None => self.say("There is not enough room there."),
         }
@@ -382,18 +497,35 @@ impl App {
         let off = (ptr.x - mid.0, ptr.y - mid.1);
         let on_card = self.watch.as_ref().is_some_and(|w| self.over(card_x(w.right, room), CARD_Y, CARD_W, w.tall));
         let (sx, sy) = ((room - SHOP_W) / 2.0, ((cv.h - SHOP_H) / 2.0 - 25.0).max(8.0));
-        let on_purse = self.over(room - 104.0, 6.0, 104.0, 30.0);
+        let on_purse = self.over(room - 104.0, 6.0, 104.0, 40.0);
+        let on_tools = self.tool.is_some() && self.over(room - BUILD_W - 8.0, cv.h - 46.0, BUILD_W + 8.0, 22.0);
         if self.shop && ptr.pressed && ptr.x < room && !on_purse && !self.over(sx, sy, SHOP_W, SHOP_H) {
             self.shop = false;
             self.ptr.pressed = false;
         }
         let ptr = self.ptr;
-        let on_globe = ptr.x < room && !on_card && !self.shop && !on_purse && !self.over(room - 174.0, cv.h - 26.0, 174.0, 26.0);
+        let on_globe = ptr.x < room && !on_card && !self.shop && !on_purse && !on_tools && !self.over(room - 174.0, cv.h - 26.0, 174.0, 26.0);
         if ptr.wheel != 0.0 && ptr.x < room && !self.shop && self.wheel_rest <= 0.0 {
             self.zoom_by(if ptr.wheel > 0.0 { 1 } else { -1 }, off);
             self.wheel_rest = 0.12;
         }
-        if ptr.pressed && on_globe {
+        let aim = (self.cam.0 + off.0 / self.zoom, self.cam.1 + off.1 / self.zoom);
+        if self.stroke.is_some() {
+            if ptr.down {
+                self.brush_at(aim.0, aim.1);
+            } else {
+                self.end_stroke();
+            }
+        }
+        let digging = matches!(self.tool, Some(Tool::Ground(_))) && self.placing.is_none();
+        // A brush needs ground under it. Anywhere else, a drag turns the globe.
+        let start = if ptr.pressed && on_globe && digging { self.scene.ground(aim.0, aim.1) } else { None };
+        if let Some(q) = start {
+            self.keep_for_undo();
+            self.stroke = Some(Stroke { plane: self.scene.land.base(q), last: self.clock - 0.03, settled: self.clock - 1.0 });
+            (self.turning, self.flick) = (0.0, 0.0);
+            self.brush_at(aim.0, aim.1);
+        } else if ptr.pressed && on_globe {
             self.grab = Some(Grab { from: (ptr.x, ptr.y), cam: self.cam, moved: false, last: ptr.x });
             // A touch stops a spinning globe.
             (self.turning, self.flick) = (0.0, 0.0);
@@ -426,6 +558,10 @@ impl App {
                     // Something living opens its card. Anywhere else is the glass.
                     if self.placing.is_some() {
                         self.set_down(at.0, at.1);
+                    } else if self.tool == Some(Tool::Remove) {
+                        self.remove_at(at.0, at.1);
+                    } else if self.tool.is_some() {
+                        // Outside the ground there is nothing to shape.
                     } else if self.inspect(at.0, at.1) {
                         self.cues.push(Cue::Plip);
                     } else if self.scene.tap(at.0, at.1, &mut self.sim) {
@@ -443,6 +579,9 @@ impl App {
 
         self.purse(cv, room);
         self.stage_buttons(cv, room);
+        if self.tool.is_some() {
+            self.toolbar(cv, room);
+        }
         self.panel(cv, room);
         // Words always sit on top, so whatever the shop covers is left out.
         let mut ring = None;
@@ -461,6 +600,23 @@ impl App {
                 let spot = macroquad::math::vec3(q.x, self.scene.land.base(q), q.y);
                 let c = if ok { [0.65, 1.0, 0.45, 1.0] } else { [1.0, 0.40, 0.34, 1.0] };
                 ring = Some(Spark::new(Look::Ring, spot + self.scene.eye.view * (1.05 - spot.dot(self.scene.eye.view)), p.item.info().foot * 1.1, c, 0.0, 0.62, 1.0));
+            }
+        }
+        if self.placing.is_none() && (on_globe || self.stroke.is_some()) {
+            let front = |p: macroquad::math::Vec3| p + self.scene.eye.view * (1.05 - p.dot(self.scene.eye.view));
+            match self.tool {
+                Some(Tool::Ground(_)) => {
+                    let q = match &self.stroke {
+                        Some(s) => Some((self.scene.on_plane(aim.0, aim.1, s.plane), s.plane)),
+                        None => self.scene.ground(aim.0, aim.1).map(|q| (q, self.scene.land.base(q))),
+                    };
+                    ring = q.map(|(q, h)| Spark::new(Look::Ring, front(macroquad::math::vec3(q.x, h, q.y)), BRUSHES[self.brush].1, [1.0, 0.93, 0.62, 0.95], 0.0, 0.5, 1.0));
+                }
+                Some(Tool::Remove) => {
+                    let found = self.scene.removable(aim.0, aim.1, self.zoom, &self.sim);
+                    ring = found.map(|(_, p, r)| Spark::new(Look::Ring, front(p), r * 1.15, [1.0, 0.45, 0.38, 1.0], 0.0, 1.0, 1.0));
+                }
+                None => (),
             }
         }
         self.messages(cv);
@@ -547,12 +703,8 @@ impl App {
                 self.watch = None;
                 return None;
             }
-            if self.button(cv, l + 54.0, by, 50.0, "Return", false, Some("Send it back for a full refund.")) {
-                self.pearls += item.info().price;
-                self.scene.land.trinkets.remove(i);
-                self.scene.land.rearranged();
-                self.watch = None;
-                self.say(format!("Returned for {:.0} pearls.", item.info().price));
+            if self.button(cv, l + 54.0, by, 50.0, "Remove", false, Some("Take it away for a full refund.")) {
+                self.give_back(i);
                 return None;
             }
         }
@@ -577,6 +729,14 @@ impl App {
             self.shop = !self.shop && !placing;
             self.placing = None;
             self.watch = None;
+            self.tool = None;
+        }
+        let building = self.tool.is_some();
+        if self.button(cv, x, y + 18.5, 38.0, if building { "Done" } else { "Build" }, building, Some("Shape the land, or remove stones, plants and decorations.")) {
+            self.tool = if building { None } else { Some(Tool::Ground(Brush::Raise)) };
+            self.shop = false;
+            self.placing = None;
+            self.watch = None;
         }
         // The shop shows its own count.
         if !self.shop {
@@ -586,6 +746,42 @@ impl App {
             Self::pearl(cv, left - 7.5, y + 7.8, 4.4);
             let rate = self.sim.earnings();
             cv.text_over(&format!("+{rate:.0} a day"), x - 44.0, y + 19.0, 8.0, if rate > 0.0 { AQUA } else { CORAL });
+        }
+    }
+
+    /// The building tools, along the bottom.
+    fn toolbar(&mut self, cv: &mut Canvas, room: f32) {
+        let (mut x, y) = (room - 6.0 - BUILD_W, cv.h - 42.0);
+        let tools = [
+            ("Raise", 36.0, Tool::Ground(Brush::Raise), "Hold on the ground to raise it. Make hills, or islands in the pond."),
+            ("Lower", 38.0, Tool::Ground(Brush::Lower), "Hold on the ground to lower it. Below the waterline it floods."),
+            ("Smooth", 42.0, Tool::Ground(Brush::Smooth), "Hold on the ground to soften slopes and edges."),
+            ("Remove", 44.0, Tool::Remove, "Click a decoration, stone or plant to take it away."),
+        ];
+        for (name, w, tool, hint) in tools {
+            if self.button(cv, x, y, w, name, self.tool == Some(tool), Some(hint)) {
+                self.tool = Some(tool);
+            }
+            x += w + 3.0;
+        }
+        x += 4.0;
+        if self.button(cv, x, y, 44.0, BRUSHES[self.brush].0, false, Some("Size of the brush. Press to change it.")) {
+            self.brush = (self.brush + 1) % BRUSHES.len();
+        }
+        if self.button(cv, x + 47.0, y, 34.0, "Undo", false, Some("Take back the last change to the ground, stones or plants.")) {
+            match self.undo.pop() {
+                Some(shape) => {
+                    self.scene.land.shape = shape;
+                    self.scene.land.resettle();
+                }
+                None => self.say("Nothing to undo."),
+            }
+        }
+        if self.button(cv, x + 84.0, y, 38.0, "Reset", false, Some("Put the land, stones and plants back as they first were.")) && self.scene.land.shape != Shape::default() {
+            self.keep_for_undo();
+            self.scene.land.shape = Shape::default();
+            self.scene.land.resettle();
+            self.say("The land is as it first was. Undo brings your changes back.");
         }
     }
 
@@ -747,6 +943,14 @@ impl App {
             (h.to_string(), AQUA)
         } else if let (Some(p), None) = (self.placing, &self.note) {
             (format!("Click a spot for the {}. It can go on land or under water.", p.item.info().name.to_lowercase()), AQUA)
+        } else if let (Some(tool), None) = (self.tool, &self.note) {
+            let text = match tool {
+                Tool::Ground(Brush::Raise) => "Hold on the ground to raise it.",
+                Tool::Ground(Brush::Lower) => "Hold on the ground to lower it.",
+                Tool::Ground(Brush::Smooth) => "Hold on the ground to smooth it.",
+                Tool::Remove => "Click a decoration, stone or plant to remove it.",
+            };
+            (text.into(), AQUA)
         } else if silent {
             ("The pond has fallen silent. Press New tank to begin again.".into(), CORAL)
         } else if let Some((n, _)) = &self.note {
@@ -1249,6 +1453,88 @@ mod tests {
         app.draw(&mut cv, at(200.0, true, true), 3.0);
         app.draw(&mut cv, at(240.0, true, false), 3.0);
         assert!(yaw(&app) == was && app.cam != cam);
+    }
+
+    #[test]
+    fn building_tools_work() {
+        let mut app = App::new(6);
+        let mut cv = Canvas::new(640.0, 360.0);
+        (0..60).for_each(|_| app.update(1.0 / 60.0));
+        click(&mut app, &mut cv, 468.0 - 30.0, 36.0);
+        assert!(app.tool == Some(Tool::Ground(Brush::Raise)));
+        // Hold the brush on the pond floor: it rises, and the view stays put.
+        let pool = app.scene.land.pool;
+        let p = app.scene.picture(macroquad::math::vec3(pool.x, app.scene.land.base(pool), pool.y));
+        let (x, y) = (p.x - CENTRE.0 + 234.0, p.y - CENTRE.1 + 180.0);
+        let q = app.scene.ground(p.x, p.y).unwrap();
+        let (was, yaw) = (app.scene.land.base(q), app.scene.eye.yaw);
+        for i in 0..90 {
+            app.draw(&mut cv, Pointer { x: x + i as f32 * 0.05, y, down: true, pressed: i == 0, wheel: 0.0 }, 3.0);
+            app.update(1.0 / 60.0);
+        }
+        app.draw(&mut cv, Pointer { x, y, ..Default::default() }, 3.0);
+        let now = app.scene.land.base(q);
+        assert!(now > was + 0.2 && app.scene.eye.yaw == yaw && app.stroke.is_none() && app.changed, "{was} {now}");
+        // It is saved, and creatures find their way off it.
+        let text = app.to_text();
+        let mut back = App::from_text(&text).unwrap();
+        assert_eq!(back.to_text(), text);
+        assert!((back.scene.land.base(q) - now).abs() < 0.01);
+        assert!(App::from_text(&text.replace("ground ", "ground zz")).is_none());
+        // One press of Undo puts it back.
+        let bar = 468.0 - 6.0 - BUILD_W;
+        click(&mut app, &mut cv, bar + 240.0, 360.0 - 35.0);
+        assert_eq!(app.scene.land.base(q), was);
+
+        // Remove a stone, a plant and a decoration.
+        app.furnish();
+        click(&mut app, &mut cv, bar + 145.0, 360.0 - 35.0);
+        assert!(app.tool == Some(Tool::Remove));
+        let mut kinds = [0; 3];
+        for _ in 0..60 {
+            let hit = (0..70 * 70).map(|i| (4.0 + (i % 70) as f32 * 4.5, 4.0 + (i / 70) as f32 * 4.5)).find_map(|(x, y)| {
+                let (what, ..) = app.scene.removable(x, y, 1.0, &app.sim)?;
+                let k = match what {
+                    Removal::Decor(_) => 0,
+                    Removal::Stone(_) => 1,
+                    Removal::Plant(_) => 2,
+                };
+                (kinds[k] < 3 && y < 280.0).then_some((x, y, k))
+            });
+            let Some((x, y, k)) = hit else { break };
+            let (pearls, things) = (app.pearls, (app.scene.land.trinkets.len(), app.scene.land.stones.len(), app.scene.land.shape.cleared.len()));
+            click(&mut app, &mut cv, x - CENTRE.0 + 234.0, y - CENTRE.1 + 180.0);
+            let l = &app.scene.land;
+            match k {
+                0 => assert!(l.trinkets.len() == things.0 - 1 && app.pearls > pearls),
+                1 => assert_eq!(l.stones.len(), things.1 - 1),
+                _ => assert_eq!(l.shape.cleared.len(), things.2 + 1),
+            }
+            kinds[k] += 1;
+        }
+        assert!(kinds.iter().all(|k| *k > 0), "{kinds:?}");
+        let text = app.to_text();
+        assert_eq!(App::from_text(&text).unwrap().to_text(), text);
+        // Done, and a click is an ordinary one again.
+        click(&mut app, &mut cv, 468.0 - 30.0, 36.0);
+        assert!(app.tool.is_none());
+    }
+
+    #[test]
+    fn creatures_move_when_the_land_does() {
+        for seed in 0..8 {
+            let mut app = App::new(seed);
+            app.sim.day = 5.4;
+            (0..60).for_each(|_| app.update(1.0 / 60.0));
+            app.landscape();
+            (0..600).for_each(|_| app.update(1.0 / 60.0));
+            let land = &app.scene.land;
+            let level = 92.0 + 0.2 * app.sim.pond as f32;
+            let buried = app.sim.krill.iter().filter(|k| land.h(k.pos[0], k.pos[1]) > k.pos[2] + 0.5).count();
+            let drowned = app.sim.bugs.iter().filter(|b| b.kind == crate::sim::BugKind::Beetle && land.h(b.pos[0], b.pos[1]) < level - 1.0).count();
+            let sunk = app.sim.bugs.iter().filter(|b| b.kind == crate::sim::BugKind::Firefly && land.h(b.pos[0], b.pos[1]) > b.pos[2] + 1.0).count();
+            assert!(buried + drowned + sunk == 0, "{seed}: {buried} {drowned} {sunk}");
+        }
     }
 
     #[test]
