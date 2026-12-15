@@ -202,6 +202,8 @@ pub struct Sim {
     pub vapour: f64,
     pub temp: f64,
     pub light_now: f64,
+    /// Upgrades owned, in the order of `shop::GEAR`. Saved with the pearls.
+    pub gear: [bool; 4],
     /// Where krill died since the scene last looked, for the sinking husks.
     pub deaths: Vec<[f32; 3]>,
     pub history: Vec<Sample>,
@@ -257,6 +259,7 @@ impl Sim {
             vapour: 5.0,
             temp: 21.0,
             light_now: 0.0,
+            gear: [false; 4],
             deaths: vec![],
             history: vec![],
             next_sample: 0.0,
@@ -316,7 +319,8 @@ impl Sim {
     }
     /// How far the season pushes the room's temperature. A new tank is eased in.
     pub fn drift(&self) -> f64 {
-        5.0 * (self.day / 12.0).min(1.0) * ((self.day - 6.0) * std::f64::consts::TAU / YEAR).sin()
+        let swing = if self.gear[1] { 2.5 } else { 5.0 };
+        swing * (self.day / 12.0).min(1.0) * ((self.day - 6.0) * std::f64::consts::TAU / YEAR).sin()
     }
 
     fn photosynthesis(&mut self, want: f64) -> f64 {
@@ -344,7 +348,7 @@ impl Sim {
         // Spring pushes growth on land, winter checks it, autumn drops leaves.
         let [spring, _, autumn, winter] = self.seasons();
         let flush = 1.0 + 0.25 * spring - 0.25 * winter;
-        let scorch = ramp(lamp, 0.8, 1.0);
+        let scorch = if self.gear[2] { 0.0 } else { ramp(lamp, 0.8, 1.0) };
         let (best, half, water, most, base, harm) = match p {
             Plant::Weed => (21.0, 0.22, 1.0, 60.0, 0.035, 0.3 * ramp(t, 29.0, 35.0) + 0.1 * (1.0 - breath)),
             Plant::Moss => {
@@ -409,7 +413,7 @@ impl Sim {
 
         // The pump moves oxygen between air and pond. Warm water holds less.
         let holds = O2_WATER_REF * (1.0 - 0.018 * (t - 20.0)) * self.o2_air / O2_AIR_REF;
-        let exchange = (holds - self.o2_water) * ((0.6 + 9.0 * c.pump) * dt).min(1.0);
+        let exchange = (holds - self.o2_water) * ((0.6 + 9.0 * c.pump) * if self.gear[0] { 1.6 } else { 1.0 } * dt).min(1.0);
         self.o2_water += exchange;
         self.o2_air -= exchange;
 
@@ -467,7 +471,7 @@ impl Sim {
         // Rot feeds nutrients back, at the price of oxygen.
         let r = self.respire(0.40 * self.detritus * pace * breath * dt, true);
         self.detritus -= r;
-        let r = self.respire(0.30 * self.litter * pace * (0.2 + wet) * dt, false);
+        let r = self.respire(if self.gear[3] { 0.45 } else { 0.30 } * self.litter * pace * (0.2 + wet) * dt, false);
         self.litter -= r;
 
         self.step_krill(dt, pace);
@@ -805,6 +809,16 @@ impl Sim {
         }
     }
 
+    /// Pearls earned each day, for keeping the tank well.
+    pub fn earnings(&self) -> f64 {
+        match self.mood() {
+            Mood::Thriving => 8.0,
+            Mood::Stable => 4.0,
+            Mood::Strained => 2.0,
+            _ => 0.0,
+        }
+    }
+
     /// What is going wrong and what to do about it, worst first.
     pub fn advice(&self) -> Vec<&'static str> {
         let mut a = vec![];
@@ -832,7 +846,7 @@ impl Sim {
         } else if self.moisture() > 0.85 {
             a.push("Soil is waterlogged. Ease off the mist.");
         }
-        if self.ctl.light > 0.8 {
+        if self.ctl.light > 0.8 && !self.gear[2] {
             a.push("Strong light is scorching the plants.");
         }
         if self.nutrients < 0.5 {
@@ -1030,6 +1044,33 @@ mod tests {
         assert!(!s.bedtime(false, 31.7) && s.bedtime(true, 31.7));
         s.day = 4.0;
         assert!(s.bedtime(false, 31.7) && !s.bedtime(true, 31.7));
+    }
+
+    #[test]
+    fn upgrades_help_and_keep_the_seal() {
+        let mut plain = Sim::new(3);
+        plain.ctl.pump = 0.1;
+        let mut geared = Sim::new(3);
+        geared.ctl.pump = 0.1;
+        geared.gear = [true; 4];
+        let before = geared.totals();
+        let (mut a, mut b) = (0.0, 0.0);
+        for _ in 0..60 {
+            plain.advance(0.5);
+            geared.advance(0.5);
+            a += plain.oxygen();
+            b += geared.oxygen();
+        }
+        for (x, y) in before.iter().zip(geared.totals()) {
+            assert!((x - y).abs() < 1e-6);
+        }
+        assert!(b > a, "{b} {a}");
+        geared.day = 18.0;
+        plain.day = 18.0;
+        assert!(geared.drift() < plain.drift() * 0.6);
+        geared.light_now = 1.0;
+        plain.light_now = 1.0;
+        assert!(geared.growth(Plant::Moss).stress < plain.growth(Plant::Moss).stress);
     }
 
     #[test]

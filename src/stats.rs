@@ -16,6 +16,8 @@ pub enum Subject {
     Shroom(usize),
     Flower(usize),
     Moss(Vec2),
+    /// Not living, but it can be moved or returned.
+    Decor(usize),
 }
 
 pub struct Row {
@@ -224,7 +226,7 @@ pub fn card(sim: &Sim, scene: &Scene, s: Subject) -> Option<Card> {
             let trouble = match () {
                 _ if g.water < 0.6 && sim.moisture() < 0.5 => Some("Drying out. Add mist."),
                 _ if g.water < 0.6 => Some("Its roots are drowning. Ease off the mist."),
-                _ if sim.ctl.light > 0.85 && kind != Plant::Weed => Some("The lamp is scorching it. Dim the light."),
+                _ if sim.ctl.light > 0.85 && !sim.gear[2] && kind != Plant::Weed => Some("The lamp is scorching it. Dim the light."),
                 _ if g.warm < 0.4 => Some(if sim.temp > 22.0 { "Too hot to grow. Lower the heater." } else { "Too cold to grow. Raise the heater." }),
                 _ if g.food < 0.35 => Some("Short of nutrients. Add minerals."),
                 _ if sim.lamp() > 0.9 && g.light < 0.4 => {
@@ -254,6 +256,10 @@ pub fn card(sim: &Sim, scene: &Scene, s: Subject) -> Option<Card> {
                 line: if scarce { "Shrinking. Little litter is left to eat." } else { "Turning fallen leaves back into nutrients." },
                 happy: !scarce,
             }
+        }
+        Subject::Decor(i) => {
+            let info = scene.land.trinkets.get(i)?.item.info();
+            Card { title: info.name.into(), kind: info.name, sub: "Decoration".into(), rows: vec![], line: info.blurb, happy: true }
         }
         Subject::Flower(_) => Card {
             title: "Flower".into(),

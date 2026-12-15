@@ -6,6 +6,7 @@ mod models;
 mod save;
 mod scene;
 mod shaders;
+mod shop;
 mod sim;
 mod stats;
 mod ui;
@@ -266,6 +267,13 @@ async fn shot(mut screen: Screen, path: &str) {
     }
     if arg("--do").is_some() {
         (0..16).for_each(|_| app.update(1.0 / 60.0));
+    }
+    if std::env::args().any(|a| a == "--decor") {
+        app.furnish();
+        (0..200).for_each(|_| app.update(1.0 / 60.0));
+    }
+    if std::env::args().any(|a| a == "--shop") {
+        app.shop = true;
     }
     if let Some(what) = arg("--pick") {
         assert!(app.inspect_any(&what), "no {what} in sight");

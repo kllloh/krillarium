@@ -148,10 +148,13 @@ struct Model {
 
 struct World {
     seed: u64,
+    /// Which arrangement of trinkets this shows.
+    rev: u32,
     land: Model,
     water: Model,
     props: Model,
     flora: [Model; 3],
+    decor: Vec<Model>,
 }
 
 pub struct Gfx {
@@ -301,17 +304,29 @@ impl Gfx {
 
     /// Build the landscape's models, unless they are already here.
     fn settle(&mut self, ctx: &mut dyn RenderingBackend, land: &Land) {
-        if self.world.as_ref().is_some_and(|w| w.seed == land.seed) {
+        if let Some(w) = self.world.as_mut().filter(|w| w.seed == land.seed) {
+            if w.rev != land.rev {
+                for m in [w.props].into_iter().chain(w.flora).chain(w.decor.drain(..)) {
+                    ctx.delete_buffer(m.vb);
+                    ctx.delete_buffer(m.ib);
+                }
+                w.rev = land.rev;
+                w.props = upload(ctx, &models::props(land));
+                w.flora = models::flora(land).map(|m| upload(ctx, &m));
+                w.decor = land.trinkets.iter().map(|t| upload(ctx, &models::decoration(land, t))).collect();
+            }
             return;
         }
         if let Some(w) = self.world.take() {
-            for m in [w.land, w.water, w.props].into_iter().chain(w.flora) {
+            for m in [w.land, w.water, w.props].into_iter().chain(w.flora).chain(w.decor) {
                 ctx.delete_buffer(m.vb);
                 ctx.delete_buffer(m.ib);
             }
         }
         self.world = Some(World {
             seed: land.seed,
+            rev: land.rev,
+            decor: land.trinkets.iter().map(|t| upload(ctx, &models::decoration(land, t))).collect(),
             land: upload(ctx, &models::land(land)),
             water: upload(ctx, &models::water(land)),
             props: upload(ctx, &models::props(land)),
@@ -434,7 +449,7 @@ impl Gfx {
 
         ctx.begin_pass(Some(self.shadow_pass), PassAction::clear_color(1.0, 1.0, 1.0, 1.0));
         set(ctx, &self.shade, &u);
-        for m in [&w.land, &w.props].into_iter().chain(&w.flora) {
+        for m in [&w.land, &w.props].into_iter().chain(&w.flora).chain(&w.decor) {
             model(ctx, m, &[]);
         }
         ctx.end_render_pass();
@@ -462,9 +477,17 @@ impl Gfx {
         for m in &w.flora {
             model(ctx, m, &shadow);
         }
-        u.extra.x = line;
+        // Decorations keep more of their colour under water.
+        u.extra.y = 0.55;
+        set(ctx, &self.solid, &u);
+        for m in &w.decor {
+            model(ctx, m, &shadow);
+        }
+        u.extra = vec4(line, 0.0, 0.0, 0.0);
         set(ctx, &self.outline, &u);
-        model(ctx, &w.props, &shadow);
+        for m in [&w.props].into_iter().chain(&w.decor) {
+            model(ctx, m, &shadow);
+        }
         for (pipe, width) in [(&self.creature, 0.0), (&self.creature_outline, line * 0.8)] {
             u.extra.x = width;
             set(ctx, pipe, &u);

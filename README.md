@@ -16,6 +16,21 @@ Carbon, oxygen, nutrients and water are never created or destroyed. They only mo
 - Warm water holds less oxygen and makes everything hungrier.
 - Beetles eat fallen litter. Fireflies sip from the ferns and glow after dark.
 
+### Pearls and the shop
+
+A healthy tank earns pearls: 8 a day while thriving, 4 while stable and 2 while strained. Press **Shop** to spend them.
+
+| Decorations | Pearls | Upgrades | Pearls |
+| --- | --- | --- | --- |
+| Shells | 8 | Power pump: 60% more oxygen | 40 |
+| Starfish | 12 | Compost: litter rots 50% faster | 45 |
+| Rocks | 18 | Soft lamp: no more scorching | 50 |
+| Driftwood | 30 | Thermostat: half the seasonal swing | 60 |
+| Treasure chest | 50 | | |
+| Castle | 90 | | |
+
+Choose a decoration, then click a spot for it, on land or under water. It snaps to the nearest place with room. Click it again later to move it or return it for a full refund. Krill swim round the solid ones. Decorations do not change the ecosystem; upgrades do.
+
 ### Day and night
 
 Krill and beetles are up by day and sleep at night. Krill sink towards the bottom and close their eyes; beetles tuck in by a fern. Fireflies sleep on the fronds by day and fly after dark. Each animal keeps slightly different hours, set by the lamp's day length, and its card says when it next sleeps or wakes. Tapping the glass wakes whoever is near. At 8x the nights pass too quickly to sleep, so everyone stays up. Sleep is for show: it does not change how much an animal eats.
@@ -92,6 +107,8 @@ If a computer cannot keep up, the game lowers the resolution of the picture, but
 | File | Contents |
 | --- | --- |
 | `src/sim.rs` | The ecosystem, with no drawing |
+| `src/shop.rs` | What pearls can buy |
+| `src/decor.rs` | The models for decorations |
 | `src/stats.rs` | What each animal's and plant's card says |
 | `src/scene.rs` | How creatures move, and every particle |
 | `src/land.rs` | The shape of the land and where plants grow |

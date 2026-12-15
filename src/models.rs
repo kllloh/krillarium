@@ -5,6 +5,10 @@ use crate::sim::Rng;
 use macroquad::math::{vec2, vec3, Vec2, Vec3};
 use std::f32::consts::{PI, TAU};
 
+#[path = "decor.rs"]
+mod decor;
+pub use decor::decoration;
+
 /// Which way a plant grows, as the shaders number them.
 pub const FERN: f32 = 1.0;
 pub const WEED: f32 = 2.0;
@@ -57,6 +61,17 @@ fn rgb(hex: u32) -> Vec3 {
 }
 
 impl Mesh {
+    /// Keep what was added since `mark`, or take it out again if a trinket
+    /// stands there. Building it either way keeps the other plants the same.
+    fn unless(&mut self, covered: bool, mark: (usize, usize)) {
+        if covered {
+            self.v.truncate(mark.0);
+            self.i.truncate(mark.1);
+        }
+    }
+    fn mark(&self) -> (usize, usize) {
+        (self.v.len(), self.i.len())
+    }
     fn vert(&mut self, pos: Vec3, normal: Vec3, color: Vec3, p: &Part) -> u16 {
         self.v.push(Vert {
             pos: pos.into(),
@@ -304,6 +319,7 @@ pub fn props(land: &Land) -> Mesh {
             continue;
         }
         cushions += 1;
+        let mark = m.mark();
         let rank = land.patch(q) / 1.05 + 0.03;
         let r = rng.range(0.016, 0.038);
         let root = vec3(q.x, land.base(q) - r * 0.25, q.y);
@@ -320,9 +336,11 @@ pub fn props(land: &Land) -> Mesh {
             },
             |_, v, _| high.lerp(low, (v * 1.5).min(1.0)),
         );
+        m.unless(land.covered(q), mark);
     }
     for (k, &q) in land.shrooms.iter().enumerate() {
         let rank = (k as f32 + 1.0) / land.shrooms.len() as f32;
+        let (mark, hidden) = (m.mark(), land.covered(q));
         for n in 0..3 {
             let a = k as f32 * 2.1 + n as f32 * 2.3;
             let size = [0.050, 0.034, 0.024][n] * rng.range(0.85, 1.15);
@@ -346,6 +364,7 @@ pub fn props(land: &Land) -> Mesh {
                 },
             );
         }
+        m.unless(hidden, mark);
     }
     m
 }
@@ -356,6 +375,7 @@ pub fn flora(land: &Land) -> [Mesh; 3] {
     let mut m = Mesh::default();
     let mut rng = Rng::new(land.seed ^ 0x3131);
     for (k, &(q, size)) in land.ferns.iter().enumerate() {
+        let mark = m.mark();
         let root = vec3(q.x, land.base(q), q.y);
         let rank = (k as f32 * 0.618).fract();
         let part = Part { params: [FERN, rank, 0.006, 0.0], ..Part::new(root, FERN, rank, LEAFY) };
@@ -382,11 +402,13 @@ pub fn flora(land: &Land) -> [Mesh; 3] {
             }
             m.leaf(at(0.94), (at(1.0) - at(0.94)).normalize() * len * 0.16, Vec3::Y, len * 0.05, 0.2, part, (light, light));
         }
+        m.unless(land.covered(q), mark);
     }
     let ferns = std::mem::take(&mut m);
     let n = land.weeds.len() as f32;
     for (k, &(q, size)) in land.weeds.iter().enumerate() {
         let rank = (k as f32 + 1.0) / n;
+        let mark = m.mark();
         let root = vec3(q.x, land.base(q) - 0.004, q.y);
         let (dark, light) = [(rgb(0x1f7a58), rgb(0x6fd07a)), (rgb(0x2c8a4c), rgb(0xa6d95a)), (rgb(0x8a3d5c), rgb(0xf08a7a))][if k % 7 == 3 { 2 } else { k % 2 }];
         let tall = 0.40 * size;
@@ -410,6 +432,7 @@ pub fn flora(land: &Land) -> [Mesh; 3] {
             let along = vec3(a.cos(), 0.75 + p * 0.7, a.sin()).normalize() * l;
             m.leaf(at(p), along, vec3(-a.cos(), 0.9, -a.sin()), l * 0.22, 0.30, part(p), (dark.lerp(light, 0.3 + p * 0.3), light));
         }
+        m.unless(land.covered(q), mark);
     }
     let weeds = std::mem::take(&mut m);
     let (mut blades, mut fallen) = (0, 0);
@@ -418,6 +441,7 @@ pub fn flora(land: &Land) -> [Mesh; 3] {
         if !land.grows(q, 0.0) {
             continue;
         }
+        let mark = m.mark();
         let root = vec3(q.x, land.base(q) - 0.002, q.y);
         let a = rng.f() * TAU;
         let out = vec3(a.cos(), 0.0, a.sin());
@@ -434,8 +458,10 @@ pub fn flora(land: &Land) -> [Mesh; 3] {
             let c = rgb([0x58b25a, 0x7cc65c, 0x3f9c58, 0xa0d460][blades % 4]);
             m.blade((out * rng.range(0.1, 0.6) + Vec3::Y).normalize() * l, out, l * 0.11, part, (rgb(0x2c7a4a), c));
         }
+        m.unless(land.covered(q), mark);
     }
     for (i, &(q, h, opens)) in land.flowers.iter().enumerate() {
+        let mark = m.mark();
         let root = vec3(q.x, land.base(q) - 0.002, q.y);
         let a = rng.f() * TAU;
         let out = vec3(a.cos(), 0.0, a.sin());
@@ -452,6 +478,7 @@ pub fn flora(land: &Land) -> [Mesh; 3] {
             m.leaf(head, (x * c + z * s + face * 0.25) * 0.019, face, 0.0082, 0.2, part, (petal * 0.92, petal));
         }
         m.ball(head + face * 0.003, Vec3::splat(0.0060), 6, Part { finish: PLAIN, ..part }, rgb(0xf7b23c));
+        m.unless(land.covered(q), mark);
     }
     [ferns, weeds, m]
 }

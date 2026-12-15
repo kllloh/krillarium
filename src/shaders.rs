@@ -161,7 +161,7 @@ pub fn solid_frag() -> String {
     format!("{COMMON}{LIT}{}", r#"
 varying vec3 v_p; varying vec3 v_n; varying vec4 v_c; varying vec4 v_k;
 void main() {
-    if (u_extra.x > 0.0) { gl_FragColor = vec4(through_water(INK, v_p, 1.0), 1.0); return; }
+    if (u_extra.x > 0.0) { gl_FragColor = vec4(through_water(INK, v_p, 1.0 - u_extra.y), 1.0); return; }
     vec3 n = normalize(v_n), base = v_c.rgb;
     float kind = v_k.x, rank = v_k.y;
     bool leafy = v_c.a < 0.5;
@@ -182,8 +182,10 @@ void main() {
     if (v_c.a < 1.5) { vec4 s = snow_on(base, n, v_p); base = mix(base, s.rgb, s.a * (leafy ? 0.75 : 1.0)); }
     vec3 c = lit(base, n, v_p, leafy ? 0.06 : (v_c.a > 1.5 ? 0.55 : 0.10));
     if (leafy) c += raw * u_lamp.rgb * u_light.w * 0.12;
-    if (v_c.a > 2.5) c = mix(vec3(0.16, 0.24, 0.32), vec3(1.0, 0.95, 0.78), u_lamp.w);
-    gl_FragColor = vec4(through_water(c, v_p, 1.0), 1.0);
+    if (v_c.a > 3.5) c = mix(c, vec3(1.0, 0.80, 0.38), 1.0 - u_lamp.w);
+    else if (v_c.a > 2.5) c = mix(vec3(0.16, 0.24, 0.32), vec3(1.0, 0.95, 0.78), u_lamp.w);
+    // Decorations keep their colours under water.
+    gl_FragColor = vec4(through_water(c, v_p, 1.0 - u_extra.y), 1.0);
 }"#)
 }
 

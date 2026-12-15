@@ -5,6 +5,7 @@ use crate::audio::{Cue, Mix};
 use crate::canvas::*;
 use crate::gfx::{Frame, Look, Spark, VIEW};
 use crate::scene::{Flourish, Scene, RS, VIEW_H, VIEW_W};
+use crate::shop::{Item, Trinket, GEAR, MAX_TRINKETS};
 use crate::sim::{Mood, Sample, Sim};
 use crate::stats::{self, Subject};
 
@@ -39,6 +40,18 @@ struct Watch {
     /// It had reached old age when last seen.
     aged: bool,
 }
+/// Something bought, or picked up, and waiting for a spot.
+#[derive(Clone, Copy)]
+struct Placing {
+    item: Item,
+    /// The trinket being moved, if it is not new.
+    moving: Option<usize>,
+}
+/// What a new player starts with.
+const PURSE: f64 = 25.0;
+const SHOP_W: f32 = 316.0;
+const SHOP_H: f32 = 290.0;
+
 const CARD_W: f32 = 126.0;
 const CARD_Y: f32 = 84.0;
 
@@ -73,6 +86,9 @@ pub struct App {
     watch: Option<Watch>,
     /// How far the globe has moved over to make room for the card.
     aside: f32,
+    pub pearls: f64,
+    pub shop: bool,
+    placing: Option<Placing>,
 }
 
 impl App {
@@ -100,12 +116,20 @@ impl App {
             wheel_rest: 0.0,
             watch: None,
             aside: 0.0,
+            pearls: PURSE,
+            shop: false,
+            placing: None,
         }
     }
 
     /// The whole tank as text: the landscape's seed, then the ecosystem.
     pub fn to_text(&mut self) -> String {
-        format!("seed {}\nsound {}\n{}", self.seed, self.sound as u8, self.sim.to_text())
+        let gear: String = self.sim.gear.iter().map(|g| if *g { '1' } else { '0' }).collect();
+        let mut s = format!("seed {}\nsound {}\nshop {:.3} {gear}\n", self.seed, self.sound as u8, self.pearls);
+        for t in &self.scene.land.trinkets {
+            s += &format!("decor {} {} {} {}\n", t.item as u8, t.at.x, t.at.y, t.turn);
+        }
+        s + &self.sim.to_text()
     }
     pub fn from_text(text: &str) -> Option<Self> {
         let (first, rest) = text.split_once('\n')?;
@@ -115,8 +139,33 @@ impl App {
             Some(r) => r.split_once('\n').map(|(on, r)| (on != "0", r))?,
             None => (true, rest),
         };
-        let sim = Sim::from_text(rest)?;
-        let mut app = App { sim, sound, ..App::new(seed) };
+        let mut app = App { sound, ..App::new(seed) };
+        // Saves from before there were pearls start with the usual purse.
+        let mut rest = rest;
+        let mut gear = [false; 4];
+        while let Some((line, more)) = rest.split_once('\n') {
+            let words: Vec<&str> = line.split(' ').collect();
+            match words[..] {
+                ["shop", pearls, owned] if owned.len() == 4 => {
+                    app.pearls = pearls.parse().ok().filter(|p| (0.0..1e6).contains(p))?;
+                    gear.iter_mut().zip(owned.chars()).for_each(|(g, c)| *g = c == '1');
+                }
+                ["decor", item, x, y, turn] => {
+                    let item = *Item::ALL.get(item.parse::<usize>().ok()?)?;
+                    let n: Vec<f32> = [x, y, turn].iter().map(|v| v.parse().ok().filter(|v: &f32| v.abs() < 10.0)).collect::<Option<_>>()?;
+                    let at = macroquad::math::vec2(n[0], n[1]);
+                    if at.length() > 1.0 || app.scene.land.trinkets.len() >= MAX_TRINKETS {
+                        return None;
+                    }
+                    app.scene.land.trinkets.push(Trinket { item, at, turn: n[2] });
+                }
+                _ => break,
+            }
+            rest = more;
+        }
+        app.scene.land.rearranged();
+        app.sim = Sim::from_text(rest)?;
+        app.sim.gear = gear;
         app.say("Welcome back. The tank waited for you.");
         Some(app)
     }
@@ -148,7 +197,9 @@ impl App {
             }
         }
         if self.speed > 0.0 {
+            let before = self.sim.day;
             self.sim.advance(dt as f64 * self.speed as f64 / DAY_SECONDS);
+            self.pearls = (self.pearls + self.sim.earnings() * (self.sim.day - before)).min(99_999.0);
             // Creatures hurry a little in time-lapse, but stay watchable.
             self.scene.animate(&mut self.sim, dt * self.speed.sqrt().min(1.8), self.speed);
         }
@@ -188,8 +239,45 @@ impl App {
     pub fn forget_press(&mut self) {
         self.grab = None;
     }
+    /// Escape: put away whatever is open.
     pub fn close_card(&mut self) {
         self.watch = None;
+        self.shop = false;
+        self.placing = None;
+    }
+    /// Try to set down what is being placed at a picture point.
+    fn set_down(&mut self, x: f32, y: f32) {
+        let Some(p) = self.placing else { return };
+        let info = p.item.info();
+        match self.scene.ground(x, y).and_then(|q| self.scene.land.nearest(p.item, q, p.moving)) {
+            Some(q) => {
+                if p.moving.is_none() {
+                    self.pearls -= info.price;
+                }
+                self.scene.place(p.item, q, p.moving);
+                self.placing = None;
+                self.changed = true;
+                self.cues.extend([Cue::Splash, Cue::Chime]);
+                self.say(if p.moving.is_some() { "That looks good there." } else { "A fine addition. Click it to move or return it." });
+            }
+            None => self.say("There is not enough room there."),
+        }
+    }
+    /// Put one of everything in the globe, for pictures and tests.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn furnish(&mut self) {
+        for item in [Item::Castle, Item::Chest, Item::Driftwood, Item::Rocks, Item::Shells, Item::Starfish] {
+            let spots = (0..60 * 60).map(|i| (300.0 - (i % 60) as f32 * 5.0, 285.0 - (i / 60) as f32 * 5.0));
+            for (x, y) in spots {
+                let open = |q| self.scene.land.fits(item, q, None) && self.scene.land.field(q) > 0.60;
+                if self.scene.ground(x, y).is_some_and(open) {
+                    self.placing = Some(Placing { item, moving: None });
+                    self.pearls += item.info().price;
+                    self.set_down(x, y);
+                    break;
+                }
+            }
+        }
     }
     /// Open the card for whatever is at a picture point.
     fn inspect(&mut self, x: f32, y: f32) -> bool {
@@ -265,8 +353,15 @@ impl App {
         let mid = (room / 2.0 + want * self.aside * toward, cv.h / 2.0);
         let off = (ptr.x - mid.0, ptr.y - mid.1);
         let on_card = self.watch.as_ref().is_some_and(|w| self.over(card_x(w.right, room), CARD_Y, CARD_W, w.tall));
-        let on_globe = ptr.x < room && !on_card && !self.over(room - 134.0, cv.h - 26.0, 134.0, 26.0);
-        if ptr.wheel != 0.0 && ptr.x < room && self.wheel_rest <= 0.0 {
+        let (sx, sy) = ((room - SHOP_W) / 2.0, ((cv.h - SHOP_H) / 2.0 - 25.0).max(8.0));
+        let on_purse = self.over(room - 104.0, 6.0, 104.0, 30.0);
+        if self.shop && ptr.pressed && ptr.x < room && !on_purse && !self.over(sx, sy, SHOP_W, SHOP_H) {
+            self.shop = false;
+            self.ptr.pressed = false;
+        }
+        let ptr = self.ptr;
+        let on_globe = ptr.x < room && !on_card && !self.shop && !on_purse && !self.over(room - 134.0, cv.h - 26.0, 134.0, 26.0);
+        if ptr.wheel != 0.0 && ptr.x < room && !self.shop && self.wheel_rest <= 0.0 {
             self.zoom_by(if ptr.wheel > 0.0 { 1 } else { -1 }, off);
             self.wheel_rest = 0.12;
         }
@@ -284,7 +379,9 @@ impl App {
                 if !g.moved {
                     let at = (self.cam.0 + off.0 / self.zoom, self.cam.1 + off.1 / self.zoom);
                     // Something living opens its card. Anywhere else is the glass.
-                    if self.inspect(at.0, at.1) {
+                    if self.placing.is_some() {
+                        self.set_down(at.0, at.1);
+                    } else if self.inspect(at.0, at.1) {
                         self.cues.push(Cue::Plip);
                     } else if self.scene.tap(at.0, at.1, &mut self.sim) {
                         self.cues.extend([Cue::Glass, Cue::Plip]);
@@ -299,10 +396,28 @@ impl App {
         self.cam.0 = self.cam.0.clamp(CENTRE.0 - lx, CENTRE.0 + lx);
         self.cam.1 = self.cam.1.clamp(CENTRE.1 - ly, CENTRE.1 + ly);
 
-        self.header(cv);
+        self.purse(cv, room);
         self.stage_buttons(cv, room);
         self.panel(cv, room);
-        let ring = self.card(cv, room);
+        // Words always sit on top, so whatever the shop covers is left out.
+        let mut ring = None;
+        if self.shop {
+            self.shop_window(cv, sx, sy);
+        } else {
+            self.header(cv);
+            ring = self.card(cv, room);
+        }
+        if let (Some(p), true) = (self.placing, on_globe) {
+            let at = (self.cam.0 + off.0 / self.zoom, self.cam.1 + off.1 / self.zoom);
+            if let Some(q) = self.scene.ground(at.0, at.1) {
+                // It snaps to the nearest place with room.
+                let room = self.scene.land.nearest(p.item, q, p.moving);
+                let (ok, q) = (room.is_some(), room.unwrap_or(q));
+                let spot = macroquad::math::vec3(q.x, self.scene.land.base(q), q.y);
+                let c = if ok { [0.65, 1.0, 0.45, 1.0] } else { [1.0, 0.40, 0.34, 1.0] };
+                ring = Some(Spark::new(Look::Ring, spot + VIEW * (1.05 - spot.dot(VIEW)), p.item.info().foot * 1.1, c, 0.0, 0.62, 1.0));
+            }
+        }
         self.messages(cv);
 
         // The sun crosses behind the globe by day, the moon by night.
@@ -355,7 +470,8 @@ impl App {
         w.aged = stats::aged(&self.sim, w.who);
         let lines = wrap(c.line, 25);
         let (x, y) = (card_x(w.right, room), CARD_Y);
-        let tall = 48.0 + c.rows.len() as f32 * 11.5 + lines.len() as f32 * 10.5;
+        let decor = if let Subject::Decor(i) = w.who { Some(i) } else { None };
+        let tall = 48.0 + c.rows.len() as f32 * 11.5 + lines.len() as f32 * 10.5 + if decor.is_some() { 22.0 } else { 0.0 };
         w.tall = tall;
         cv.card(x, y, CARD_W, tall, 10.0, [CARD[0], CARD[1], CARD[2], 0.95], INK, 1.0, 0.18);
         let (l, r) = (x + 11.0, x + CARD_W - 11.0);
@@ -378,9 +494,172 @@ impl App {
             self.watch = None;
             return None;
         }
+        if let Some(i) = decor {
+            let item = self.scene.land.trinkets[i].item;
+            let by = y + tall - 23.0;
+            if self.button(cv, l, by, 50.0, "Move", false, Some("Pick it up and choose another spot.")) {
+                self.placing = Some(Placing { item, moving: Some(i) });
+                self.watch = None;
+                return None;
+            }
+            if self.button(cv, l + 54.0, by, 50.0, "Return", false, Some("Send it back for a full refund.")) {
+                self.pearls += item.info().price;
+                self.scene.land.trinkets.remove(i);
+                self.scene.land.rearranged();
+                self.watch = None;
+                self.say(format!("Returned for {:.0} pearls.", item.info().price));
+                return None;
+            }
+        }
         // Drawn on the near side so that nothing covers it.
         let beat = 1.0 + 0.05 * (self.clock * 4.0).sin();
         Some(Spark::new(Look::Ring, p + VIEW * (1.05 - p.dot(VIEW)), size * 1.15 * beat, [1.0, 0.93, 0.62, 0.95], 0.0, 1.0, 1.0))
+    }
+
+    fn pearl(cv: &mut Canvas, x: f32, y: f32, r: f32) {
+        cv.dot(x, y, r + 0.7, INK);
+        cv.dot(x, y, r, rgb(0xf1dfe6));
+        cv.dot(x - r * 0.22, y - r * 0.22, r * 0.62, rgb(0xfff6f4));
+        cv.dot(x - r * 0.36, y - r * 0.38, r * 0.22, [1.0; 4]);
+    }
+
+    /// Pearls in hand, and the way into the shop.
+    fn purse(&mut self, cv: &mut Canvas, room: f32) {
+        let (x, y) = (room - 46.0, 10.0);
+        let placing = self.placing.is_some();
+        let label = if placing { "Cancel" } else if self.shop { "Close" } else { "Shop" };
+        if self.button(cv, x, y, 38.0, label, self.shop || placing, Some("Spend pearls on decorations and better gear.")) {
+            self.shop = !self.shop && !placing;
+            self.placing = None;
+            self.watch = None;
+        }
+        // The shop shows its own count.
+        if !self.shop {
+            let n = format!("{:.0}", self.pearls.floor());
+            let left = x - 8.0 - n.len() as f32 * 6.0;
+            cv.text_over(&n, left, y + 4.2, 10.5, FOAM);
+            Self::pearl(cv, left - 7.5, y + 7.8, 4.4);
+            let rate = self.sim.earnings();
+            cv.text_over(&format!("+{rate:.0} a day"), x - 44.0, y + 19.0, 8.0, if rate > 0.0 { AQUA } else { CORAL });
+        }
+    }
+
+    fn picture_of(cv: &mut Canvas, n: usize, x: f32, y: f32) {
+        match n {
+            0 => {
+                for i in -3..=3 {
+                    let a = i as f32 * 0.36;
+                    cv.line((x, y + 6.0), (x + a.sin() * 9.5, y + 6.0 - a.cos() * 11.0), 1.5, if i % 2 == 0 { CORAL } else { rgb(0xffd9c4) });
+                }
+            }
+            1 => {
+                for i in 0..5 {
+                    let a = i as f32 * 1.2566 + 0.3;
+                    cv.line((x, y), (x + a.sin() * 7.5, y - a.cos() * 7.5), 2.2, rgb(0xff8a4c));
+                }
+                cv.dot(x, y, 1.2, FOAM);
+            }
+            2 => {
+                cv.dot(x - 2.5, y + 0.5, 6.0, rgb(0x8c9fb4));
+                cv.dot(x + 5.0, y + 3.0, 4.0, rgb(0xb79aa6));
+                cv.dot(x - 0.5, y + 5.0, 2.8, rgb(0xc7b08e));
+            }
+            3 => {
+                let c = rgb(0xb98d66);
+                let p = [(-8.5, 6.0), (-6.5, -2.0), (0.0, -5.5), (6.5, -2.0), (8.5, 6.0)];
+                for w in p.windows(2) {
+                    cv.line((x + w[0].0, y + w[0].1), (x + w[1].0, y + w[1].1), 1.9, c);
+                }
+                cv.line((x + 1.0, y - 5.0), (x + 5.5, y - 9.0), 1.0, c);
+            }
+            4 => {
+                cv.card(x - 8.0, y - 7.0, 16.0, 8.0, 3.5, rgb(0x8a5034), INK, 0.6, 0.0);
+                cv.card(x - 8.0, y - 1.0, 16.0, 9.0, 1.5, rgb(0xa8643c), INK, 0.6, 0.0);
+                cv.line((x - 5.5, y - 1.0), (x + 5.5, y - 1.0), 1.6, SAND);
+                cv.dot(x, y + 2.5, 1.5, SAND);
+            }
+            _ => {
+                let wall = rgb(0xf2d19e);
+                for (dx, top, w) in [(-7.5, -1.0, 4.5), (3.0, -1.0, 4.5), (-3.0, -4.0, 6.0)] {
+                    cv.card(x + dx, y + top, w, 8.0 - top, 0.6, wall, INK, 0.5, 0.0);
+                    for i in 0..4 {
+                        let t = i as f32 / 4.0;
+                        let mid = x + dx + w / 2.0;
+                        let half = w * 0.55 * (1.0 - t);
+                        cv.line((mid - half, y + top - 0.6 - t * 5.0), (mid + half, y + top - 0.6 - t * 5.0), 0.8, if w > 5.0 { CORAL } else { TEAL });
+                    }
+                }
+                cv.line((x, y + 6.5), (x, y + 4.5), 1.3, rgb(0x4a3038));
+            }
+        }
+    }
+
+    /// One thing for sale. True if it was pressed and can be paid for.
+    #[allow(clippy::too_many_arguments)]
+    fn tile(&mut self, cv: &mut Canvas, n: usize, x: f32, y: f32, w: f32, name: &str, price: f64, blurb: &str, owned: bool) -> bool {
+        let hot = self.over(x, y, w, 41.0) && self.dragging.is_none();
+        let rich = self.pearls >= price;
+        let fill = if owned { rgb(0x1d4a4c) } else if hot { rgb(0x2a6c7c) } else { rgb(0x1f4f60) };
+        cv.card(x, y, w, 41.0, 6.0, fill, if hot && !owned { AQUA } else { INK }, 0.8, 0.14);
+        cv.dot(x + 16.0, y + 20.5, 12.5, WELL);
+        if n < 6 {
+            Self::picture_of(cv, n, x + 16.0, y + 20.5);
+        } else {
+            let (id, c) = [(3, AQUA), (2, CORAL), (0, SAND), (4, LEAF)][n - 6];
+            Self::icon(cv, id, x + 16.0, y + 20.5, c);
+        }
+        cv.text(name, x + 33.0, y + 6.0, 9.0, FOAM, Align::Left);
+        if owned {
+            cv.text("Owned", x + w - 7.0, y + 6.5, 8.0, LEAF, Align::Right);
+        } else {
+            let t = format!("{price:.0}");
+            cv.text(&t, x + w - 7.0, y + 6.0, 9.0, if rich { FOAM } else { CORAL }, Align::Right);
+            Self::pearl(cv, x + w - 12.0 - t.len() as f32 * 5.0, y + 9.2, 2.9);
+        }
+        for (i, l) in wrap(blurb, 29).iter().enumerate() {
+            cv.text(l, x + 33.0, y + 18.5 + i as f32 * 9.0, 7.4, AQUA, Align::Left);
+        }
+        if !hot || owned || !self.ptr.pressed {
+            return false;
+        }
+        if !rich {
+            self.say(format!("That needs {:.0} more pearls. A thriving tank earns them fastest.", (price - self.pearls).ceil()));
+        }
+        rich
+    }
+
+    fn shop_window(&mut self, cv: &mut Canvas, x: f32, y: f32) {
+        cv.card(x, y, SHOP_W, SHOP_H, 13.0, [CARD[0], CARD[1], CARD[2], 0.97], INK, 1.2, 0.16);
+        cv.text("Shop", x + 13.0, y + 11.0, 15.0, FOAM, Align::Left);
+        let n = format!("{:.0}", self.pearls.floor());
+        cv.text(&n, x + SHOP_W - 13.0, y + 12.0, 12.0, FOAM, Align::Right);
+        Self::pearl(cv, x + SHOP_W - 21.0 - n.len() as f32 * 6.6, y + 16.2, 4.6);
+        let w = (SHOP_W - 30.0) / 2.0;
+        let spot = |i: usize, top: f32| (x + 12.0 + (i % 2) as f32 * (w + 6.0), top + (i / 2) as f32 * 45.0);
+        cv.text("Decorations", x + 14.0, y + 31.0, 8.6, SAND, Align::Left);
+        for (i, item) in Item::ALL.into_iter().enumerate() {
+            let info = item.info();
+            let (tx, ty) = spot(i, y + 42.0);
+            if self.tile(cv, i, tx, ty, w, info.name, info.price, info.blurb, false) {
+                if self.scene.land.trinkets.len() >= MAX_TRINKETS {
+                    self.say("The globe is full. Return something first.");
+                } else {
+                    self.placing = Some(Placing { item, moving: None });
+                    self.shop = false;
+                }
+            }
+        }
+        cv.text("Upgrades", x + 14.0, y + 180.0, 8.6, SAND, Align::Left);
+        for (i, (name, price, blurb)) in GEAR.into_iter().enumerate() {
+            let (tx, ty) = spot(i, y + 191.0);
+            if self.tile(cv, 6 + i, tx, ty, w, name, price, blurb, self.sim.gear[i]) {
+                self.pearls -= price;
+                self.sim.gear[i] = true;
+                self.changed = true;
+                self.cues.push(Cue::Chime);
+                self.say(format!("{name} fitted."));
+            }
+        }
     }
 
     /// Zoom and sound, in the empty corner below the globe.
@@ -406,6 +685,8 @@ impl App {
         let silent = self.sim.silent();
         let (text, c) = if let Some(h) = self.hint {
             (h.to_string(), AQUA)
+        } else if let (Some(p), None) = (self.placing, &self.note) {
+            (format!("Click a spot for the {}. It can go on land or under water.", p.item.info().name.to_lowercase()), AQUA)
         } else if silent {
             ("The pond has fallen silent. Press New tank to begin again.".into(), CORAL)
         } else if let Some((n, _)) = &self.note {
@@ -595,10 +876,13 @@ impl App {
             }
         }
         let sure = self.confirm > 0.0;
-        if self.button(cv, x + half + 4.0, y, half, if sure { "Sure?" } else { "New tank" }, sure, Some("Seal a fresh tank. This one is lost.")) {
+        if self.button(cv, x + half + 4.0, y, half, if sure { "Sure?" } else { "New tank" }, sure, Some("Seal a fresh tank. Your pearls and upgrades stay, and decorations are refunded.")) {
             if sure || self.sim.silent() {
                 let (speed, seed, sound) = (self.resume, self.seed + 1, self.sound);
-                *self = App { sound, ..App::new(seed) };
+                let refund: f64 = self.scene.land.trinkets.iter().map(|t| t.item.info().price).sum();
+                let (pearls, gear) = (self.pearls + refund, self.sim.gear);
+                *self = App { sound, pearls, ..App::new(seed) };
+                self.sim.gear = gear;
                 self.set_speed(speed);
                 self.changed = true;
                 return;
@@ -797,6 +1081,103 @@ mod tests {
             }
         }
         assert!(app.watch.is_none() && app.note.is_some());
+    }
+
+    #[test]
+    fn pearls_buy_things_that_last() {
+        let mut app = App::new(4);
+        let mut cv = Canvas::new(640.0, 360.0);
+        // A thriving tank earns, a paused one does not.
+        app.sim.advance(1.0);
+        let (had, rate) = (app.pearls, app.sim.earnings());
+        (0..300).for_each(|_| app.update(0.1));
+        assert!((app.pearls - had - rate).abs() < rate * 0.3, "{had} {} {rate}", app.pearls);
+        app.set_speed(0.0);
+        let had = app.pearls;
+        app.update(1.0);
+        assert_eq!(app.pearls, had);
+
+        // Too dear: nothing happens. Then buy a pump.
+        app.pearls = 39.0;
+        click(&mut app, &mut cv, 640.0 - PANEL_W - 30.0, 16.0);
+        assert!(app.shop);
+        let (x, y) = ((468.0 - SHOP_W) / 2.0, 10.0);
+        click(&mut app, &mut cv, x + 60.0, y + 210.0);
+        assert!(!app.sim.gear[0] && app.pearls == 39.0);
+        app.pearls = 50.0;
+        click(&mut app, &mut cv, x + 60.0, y + 210.0);
+        assert!(app.sim.gear[0] && app.pearls == 10.0);
+        click(&mut app, &mut cv, x + 60.0, y + 210.0);
+        assert_eq!(app.pearls, 10.0);
+
+        // Shells: choose, then find them a place.
+        click(&mut app, &mut cv, x + 60.0, y + 60.0);
+        assert!(!app.shop && app.placing.is_some() && app.pearls == 10.0);
+        let spots = (0..3600).map(|i| (300.0 - (i % 60) as f32 * 5.0, 285.0 - (i / 60) as f32 * 5.0));
+        let spot = spots.into_iter().find(|p| app.scene.ground(p.0, p.1).is_some_and(|q| app.scene.land.fits(Item::Shells, q, None))).unwrap();
+        app.aside = 0.0;
+        click(&mut app, &mut cv, spot.0 - CENTRE.0 + 234.0, spot.1 - CENTRE.1 + 180.0);
+        assert!(app.scene.land.trinkets.len() == 1 && app.pearls == 2.0 && app.placing.is_none());
+
+        // It is all there after a save, and older saves get a purse.
+        app.furnish();
+        let text = app.to_text();
+        let mut back = App::from_text(&text).unwrap();
+        assert_eq!(back.to_text(), text);
+        assert!(back.scene.land.trinkets.len() >= 6 && back.sim.gear == [true, false, false, false]);
+        let old: String = text.lines().filter(|l| !l.starts_with("shop") && !l.starts_with("decor")).map(|l| format!("{l}\n")).collect();
+        assert_eq!(App::from_text(&old).unwrap().pearls, PURSE);
+        assert!(App::from_text(&text.replace("decor 0", "decor 9")).is_none());
+
+        // Returning something gives its price back.
+        assert!(back.inspect_any("Castle"));
+        let had = back.pearls;
+        let n = back.scene.land.trinkets.len();
+        back.draw(&mut cv, Pointer { x: -1.0, y: -1.0, ..Default::default() }, 3.0);
+        let w = back.watch.as_ref().unwrap();
+        let (bx, by) = (card_x(w.right, 468.0) + 90.0, CARD_Y + w.tall - 15.0);
+        click(&mut back, &mut cv, bx, by);
+        assert!(back.pearls == had + 90.0 && back.scene.land.trinkets.len() == n - 1);
+    }
+
+    #[test]
+    fn creatures_cope_with_furniture() {
+        for seed in 0..12 {
+            let mut app = App::new(seed);
+            (0..60).for_each(|_| app.update(1.0 / 60.0));
+            app.furnish();
+            (0..1200).for_each(|_| app.update(1.0 / 60.0));
+            let land = &app.scene.land;
+            assert!(land.trinkets.len() >= 5, "{seed}: {}", land.trinkets.len());
+            let stuck = app.sim.krill.iter().filter(|k| land.h(k.pos[0], k.pos[1]) > k.pos[2]).count();
+            let boxed = app.sim.bugs.iter().filter(|b| land.block_at(b.pos[0], b.pos[1]).is_some() && land.h(b.pos[0], b.pos[1]) > b.pos[2] + 1.0).count();
+            for item in Item::ALL {
+                let q = macroquad::math::vec2(0.3, 0.3);
+                assert!(land.nearest(item, q, None).is_some_and(|p| land.fits(item, p, None)), "{seed}: {item:?}");
+            }
+            assert!(stuck == 0 && boxed == 0, "{seed}: {stuck} {boxed}");
+            // Nobody gets caught against the furniture.
+            app.sim.day = 5.4;
+            (0..240).for_each(|_| app.update(1.0 / 60.0));
+            let from: Vec<_> = app.sim.krill.iter().map(|k| (k.lifespan, k.pos)).collect();
+            let mut far = vec![0.0f32; from.len()];
+            let mut near = vec![0; from.len()];
+            for _ in 0..360 {
+                app.update(1.0 / 60.0);
+                for (i, (id, p)) in from.iter().enumerate() {
+                    if let Some(k) = app.sim.krill.iter().find(|k| k.lifespan == *id) {
+                        far[i] = far[i].max((k.pos[0] - p[0]).hypot(k.pos[1] - p[1]));
+                        near[i] += app.scene.land.block_at(k.pos[0], k.pos[1]).is_some() as usize;
+                    } else {
+                        far[i] = 99.0;
+                    }
+                }
+            }
+            let least = far.iter().copied().fold(99.0, f32::min);
+            let over = near.iter().sum::<usize>() as f32 / 360.0 / from.len() as f32;
+            println!("{seed}: least reach {least:.1}, share over furniture {over:.2}, longest {}", near.iter().max().unwrap());
+            assert!(least > 8.0 && over < 0.35, "{seed}: {least} {over}");
+        }
     }
 
     #[test]

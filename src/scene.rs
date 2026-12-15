@@ -5,6 +5,7 @@
 
 use crate::gfx::{Creature, Frame, Look, Spark, RIGHT, UP, VIEW};
 use crate::land::{noise, smooth, to_globe, Land, C, CZ, R, RZ, SPAN};
+use crate::shop::{Item, Trinket};
 use crate::sim::{Bug, BugKind, Krill, Rng, Sim};
 use crate::stats::Subject;
 use macroquad::math::{vec2, vec3, vec4, Vec2, Vec3};
@@ -167,7 +168,7 @@ impl Scene {
             }
             Subject::Flower(i) => smooth(l.flowers[i].2, l.flowers[i].2 + 0.06, flowers),
             Subject::Moss(_) => moss,
-            Subject::Krill(_) | Subject::Bug(_) => 1.0,
+            Subject::Krill(_) | Subject::Bug(_) | Subject::Decor(_) => 1.0,
         }
     }
 
@@ -178,7 +179,14 @@ impl Scene {
         let root = |q: Vec2| vec3(q.x, l.base(q), q.y);
         let facing = |id: f64| self.facing.iter().find(|f| f.0 == id).map_or(RIGHT, |f| f.1);
         let grown = self.stature(s);
-        if grown < 0.06 {
+        let spot = match s {
+            Subject::Fern(i) => Some(l.ferns[i].0),
+            Subject::Weed(i) => Some(l.weeds[i].0),
+            Subject::Shroom(i) => Some(l.shrooms[i]),
+            Subject::Flower(i) => Some(l.flowers[i].0),
+            _ => None,
+        };
+        if grown < 0.06 || spot.is_some_and(|q| l.covered(q)) {
             return None;
         }
         Some(match s {
@@ -209,6 +217,11 @@ impl Scene {
                 (p, p, 0.022)
             }
             Subject::Moss(q) => (root(q), root(q), 0.06),
+            Subject::Decor(i) => {
+                let t = l.trinkets.get(i)?;
+                let i = t.item.info();
+                (root(t.at), root(t.at) + Vec3::Y * i.tall * 0.8, i.foot * 0.8)
+            }
         })
     }
     /// The middle of something and a circle that holds it.
@@ -232,7 +245,8 @@ impl Scene {
         let small = (0..l.shrooms.len()).map(Subject::Shroom).chain((0..l.flowers.len()).map(Subject::Flower));
         let plants = (0..l.ferns.len()).map(Subject::Fern).chain((0..l.weeds.len()).map(Subject::Weed));
         // Small things get a little extra room for fingers.
-        let tiers: [(Vec<Subject>, f32); 3] = [(animals.collect(), 5.0), (small.collect(), 3.0), (plants.collect(), 4.0)];
+        let decor = (0..l.trinkets.len()).map(Subject::Decor);
+        let tiers: [(Vec<Subject>, f32); 4] = [(animals.collect(), 5.0), (decor.collect(), 5.0), (small.collect(), 3.0), (plants.collect(), 4.0)];
         for (tier, least) in tiers {
             let best = tier
                 .into_iter()
@@ -242,7 +256,7 @@ impl Scene {
                     let along = v - u;
                     let t = ((at - u).dot(along) / along.length_squared().max(1e-6)).clamp(0.0, 1.0);
                     let d = at.distance(u + along * t) / (r * RS).max(least / zoom);
-                    (d < 1.0 && !hidden(a.lerp(b, t))).then_some((d, s))
+                    (d < 1.0 && (matches!(s, Subject::Decor(_)) || !hidden(a.lerp(b, t)))).then_some((d, s))
                 })
                 .min_by(|a, b| a.0.total_cmp(&b.0));
             if let Some((_, s)) = best {
@@ -255,6 +269,47 @@ impl Scene {
         let mossy = !wet && p.y > level && l.grows(q, 0.0) && l.patch(q) / 1.05 + 0.04 < self.grown[3];
         mossy.then_some(Subject::Moss(q))
     }
+    /// The spot of bare ground at a picture point, seen through the water.
+    pub fn ground(&self, px: f32, py: f32) -> Option<Vec2> {
+        let q = vec2(px - MID_X, MID_Y - py) / RS;
+        let back = 1.0 - q.length_squared();
+        if back <= 0.0 {
+            return None;
+        }
+        let mut p = RIGHT * q.x + UP * q.y + VIEW * back.sqrt() * 0.99;
+        for _ in 0..500 {
+            p -= VIEW * 0.004;
+            if p.length() > 1.0 {
+                return None;
+            }
+            let at = vec2(p.x, p.z);
+            if p.y < self.land.base(at) {
+                return Some(at);
+            }
+        }
+        None
+    }
+    /// Set a trinket down, or move one, with a puff of sand.
+    pub fn place(&mut self, item: Item, at: Vec2, moving: Option<usize>) {
+        let turn = PI / 4.0 + self.rng.range(-0.3, 0.3);
+        match moving {
+            Some(i) => self.land.trinkets[i].at = at,
+            None => self.land.trinkets.push(Trinket { item, at, turn }),
+        }
+        self.land.rearranged();
+        let foot = item.info().foot;
+        for i in 0..12 {
+            let a = i as f32 / 12.0 * TAU;
+            let d = vec3(a.cos(), 0.0, a.sin());
+            let q = at + vec2(d.x, d.z) * foot * 0.8;
+            let p = vec3(q.x, self.land.base(q) + 0.02, q.y);
+            if p.length() < 0.9 {
+                self.add(Mote { look: Look::Puff, v: d * 0.05 + Vec3::Y * 0.02, size: 0.03, grow: 0.05, life: 1.1, color: [0.95, 0.86, 0.66, 0.55], ..mote(Way::Drift, p) });
+                self.add(Mote { look: Look::Star, v: d * 0.06 + Vec3::Y * 0.09, size: 0.016, grow: -0.012, life: 0.9, glow: 0.8, color: [1.0, 0.95, 0.75, 1.0], ..mote(Way::Drift, p) });
+            }
+        }
+    }
+
     /// A soft wink of light where something was picked.
     pub fn greet(&mut self, p: Vec3) {
         let on = p + VIEW * (1.05 - p.dot(VIEW));
@@ -444,9 +499,22 @@ impl Scene {
         // Turn back towards open water before reaching the glass or the bank.
         let ahead = [0, 1, 2].map(|i| k.pos[i] + k.vel[i] * 0.7);
         if !free(ahead) {
-            let home = [146.0 + 24.0 * a.sin() - k.pos[0], 136.0 + 24.0 * a.cos() - k.pos[1]];
-            let far = home[0].hypot(home[1]).max(1.0);
-            want = [home[0] / far * speed, home[1] / far * speed, (level - 18.0 - k.pos[2]) * 0.8];
+            let home = vec2(146.0 + 24.0 * a.sin() - k.pos[0], 136.0 + 24.0 * a.cos() - k.pos[1]).normalize_or_zero();
+            let going = vec2(k.vel[0], k.vel[1]).normalize_or_zero();
+            // Look all round, and take the clear way that best suits both
+            // where it would like to be and the way it is already going.
+            let mut best = (-9.0, home, (level - 18.0 - k.pos[2]) / 12.0);
+            for i in 0..16 {
+                let d = Vec2::from_angle(i as f32 / 16.0 * TAU);
+                for climb in [0.0, 0.7, -0.7] {
+                    let clear = |far: f32| free([k.pos[0] + d.x * far, k.pos[1] + d.y * far, k.pos[2] + climb * far]);
+                    let score = d.dot(home) + d.dot(going) * 0.9 - f32::abs(climb) * 0.2 + if clear(16.0) { 0.8 } else { 0.0 };
+                    if score > best.0 && clear(2.0) && clear(5.0) && clear(10.0) {
+                        best = (score, d, climb);
+                    }
+                }
+            }
+            want = [best.1.x * speed, best.1.y * speed, (best.2 * speed).clamp(-24.0, 24.0)];
         }
         // Sleepers sink to a resting place just off the bottom, and hang there.
         let bed = self.land.h(k.pos[0], k.pos[1]) + 6.0 + 12.0 * (own * 3.3).fract();
@@ -454,21 +522,45 @@ impl Scene {
         for i in 0..3 {
             k.vel[i] += (want[i] - k.vel[i]) * (dt * 2.6).min(1.0);
         }
-        for i in 0..3 {
-            let mut p = k.pos;
-            p[i] += k.vel[i] * dt;
-            if free(p) {
-                k.pos = p;
-            } else {
-                k.vel[i] *= -0.8;
+        // The whole step if it can, or else slide along what is in the way.
+        let whole = [0, 1, 2].map(|i| k.pos[i] + k.vel[i] * dt);
+        if free(whole) {
+            k.pos = whole;
+        } else {
+            let mut slid = false;
+            for i in 0..3 {
+                let mut p = k.pos;
+                p[i] += k.vel[i] * dt;
+                if free(p) {
+                    k.pos = p;
+                    slid = true;
+                } else {
+                    k.vel[i] *= -0.3;
+                }
+            }
+            // Wedged: take the first way out, trying a new one each time.
+            if !slid {
+                let (s, c) = (self.time * 37.0 + own).sin_cos();
+                let up = (self.time * 23.0).sin();
+                let p = [k.pos[0] + c * 0.6, k.pos[1] + s * 0.6, k.pos[2] + up * 0.5];
+                if free(p) {
+                    k.pos = p;
+                    k.vel = [c * 18.0, s * 18.0, up * 12.0];
+                }
             }
         }
         // Left in the shallows by a falling pond: wriggle back to deeper water.
         if !free(k.pos) {
-            let home = [146.0 - k.pos[0], 136.0 - k.pos[1]];
+            let home = match self.land.block_at(k.pos[0], k.pos[1]) {
+                Some((x, y)) => [k.pos[0] - x + 0.1, k.pos[1] - y],
+                None => [146.0 - k.pos[0], 136.0 - k.pos[1]],
+            };
             let far = home[0].hypot(home[1]).max(1.0);
             for i in 0..2 {
                 k.pos[i] += home[i] / far * 22.0 * dt;
+            }
+            if k.pos[2] < self.land.h(k.pos[0], k.pos[1]) + 3.2 {
+                k.pos[2] += 22.0 * dt;
             }
         }
         // The pond may have dropped; sink with it rather than sit in the air.
@@ -544,6 +636,19 @@ impl Scene {
                 b.phase += 0.15;
             }
         }
+        // Something has just been set down on it: scramble clear.
+        if let Some((x, y)) = self.land.block_at(b.pos[0], b.pos[1]) {
+            if flies {
+                if b.pos[2] < self.land.h(b.pos[0], b.pos[1]) + 4.5 {
+                    b.pos[2] += dt * 30.0;
+                }
+            } else {
+                let (dx, dy) = (b.pos[0] - x + 0.1, b.pos[1] - y);
+                let far = dx.hypot(dy).max(0.1);
+                b.pos[0] += dx / far * dt * 12.0;
+                b.pos[1] += dy / far * dt * 12.0;
+            }
+        }
         if !flies {
             let g = self.land.h(b.pos[0], b.pos[1]);
             b.pos[2] += (g - b.pos[2]) * (dt * 8.0).min(1.0);
@@ -554,16 +659,16 @@ impl Scene {
 
     /// Where an insect goes to sleep.
     fn perch(&self, b: &Bug, flies: bool) -> [f32; 3] {
-        let ferns = &self.land.ferns;
+        let ferns: Vec<_> = self.land.ferns.iter().filter(|f| !self.land.covered(f.0)).collect();
         if ferns.is_empty() {
             return b.pos;
         }
         let own = b.lifespan as f32;
         let here = vec2((b.pos[0] - C) / R, (b.pos[1] - C) / R);
         let (q, size) = if flies {
-            ferns[(own * 37.0) as usize % ferns.len()]
+            *ferns[(own * 37.0) as usize % ferns.len()]
         } else {
-            *ferns.iter().min_by(|a, b| a.0.distance_squared(here).total_cmp(&b.0.distance_squared(here))).unwrap()
+            **ferns.iter().min_by(|a, b| a.0.distance_squared(here).total_cmp(&b.0.distance_squared(here))).unwrap()
         };
         let a = own * 9.0;
         let frond = 0.205 * size * self.grown[0];
@@ -607,6 +712,22 @@ impl Scene {
             let y = self.floor(at) + 0.02;
             if y < level - 0.04 {
                 self.bubble(vec3(at.x, y, at.z));
+            }
+        }
+        // Chests let out a gulp of bubbles now and then, and shells catch the light.
+        for i in 0..self.land.trinkets.len() {
+            let t = self.land.trinkets[i];
+            let p = vec3(t.at.x, self.land.base(t.at), t.at.y);
+            let gulp = (self.time * 0.21 + i as f32 * 0.37).fract() < 0.10;
+            if t.item == Item::Chest && gulp && p.y + 0.1 < level && self.rng.f() < dt * 16.0 {
+                let off = vec3(self.rng.range(-0.03, 0.03), 0.12, self.rng.range(-0.02, 0.02));
+                if p.y + off.y < level - 0.03 {
+                    self.bubble(p + off);
+                }
+            }
+            if matches!(t.item, Item::Chest | Item::Shells) && self.rng.f() < dt * 0.5 {
+                let off = RIGHT * self.rng.range(-0.04, 0.04) + Vec3::Y * self.rng.range(0.03, 0.08);
+                self.add(Mote { look: Look::Star, size: 0.008, grow: 0.012, life: 0.7, glow: 0.9, color: [1.0, 0.97, 0.85, 0.9], ..mote(Way::Drift, p + off + VIEW * 0.04) });
             }
         }
         // Krill breathe out, and leave a string of bubbles when they dart.
@@ -900,6 +1021,12 @@ impl Scene {
                 let fade = smooth(level + 0.05, level + 0.15, p.y) * smooth(0.82, 0.7, p.y);
                 f.sparks[2].push(Spark::new(Look::Glow, p, 0.006 + 0.007 * b, [1.0, 0.95, 0.76, (0.10 + 0.70 * day) * wink * fade], 0.0, 1.0, 0.85));
             }
+        }
+        // Castle windows spill a little light after dark.
+        for t in self.land.trinkets.iter().filter(|t| t.item == Item::Castle && dark > 0.02) {
+            let p = vec3(t.at.x, self.land.base(t.at) + 0.08, t.at.y) + VIEW * 0.10;
+            let flicker = 0.92 + 0.08 * (t.turn * 50.0 + self.time * 5.0).sin();
+            f.sparks[if p.y < level { 1 } else { 2 }].push(Spark::new(Look::Glow, p, 0.24, [1.0, 0.74, 0.34, 0.42 * dark * flicker], 0.0, 1.0, 1.0));
         }
         // Algae specks: more algae, more specks.
         for i in 0..((sim.algae * 8.0) as usize).min(420) {

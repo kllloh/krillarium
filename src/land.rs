@@ -4,6 +4,7 @@
 //! x and y level, z up, with z stretched. Drawing uses globe radii with y up.
 //! [`to_globe`] goes from the first to the second.
 
+use crate::shop::{Item, Trinket, MAX_TRINKETS};
 use crate::sim::Rng;
 use macroquad::math::{vec2, vec3, Vec2, Vec3};
 use std::f32::consts::TAU;
@@ -73,12 +74,17 @@ pub struct Land {
     pub shrooms: Vec<Vec2>,
     /// Flowers: where, how tall, and how far into spring each one opens.
     pub flowers: Vec<(Vec2, f32, f32)>,
+    pub trinkets: Vec<Trinket>,
+    /// The shapes creatures go round: one for each solid trinket.
+    blocks: Vec<Stone>,
+    /// Goes up whenever the trinkets change, so that models can be rebuilt.
+    pub rev: u32,
 }
 
 impl Land {
     pub fn new(seed: u64) -> Self {
         let mut rng = Rng::new(seed ^ 0xA5A5);
-        let mut l = Land { seed, shift: rng.f() * 40.0, stones: vec![], ferns: vec![], weeds: vec![], shrooms: vec![], flowers: vec![] };
+        let mut l = Land { seed, shift: rng.f() * 40.0, stones: vec![], ferns: vec![], weeds: vec![], shrooms: vec![], flowers: vec![], trinkets: vec![], blocks: vec![], rev: 0 };
         // A few stones, some breaking the surface, each with a smaller friend.
         for (x, y, r, top) in [(124.0, 50.0, 17.0, 127.0), (150.0, 42.0, 11.0, 116.0), (66.0, 152.0, 17.0, 129.0), (84.0, 166.0, 9.0, 112.0), (160.0, 130.0, 14.0, 80.0), (102.0, 166.0, 11.0, 92.0), (146.0, 144.0, 8.0, 70.0f32)] {
             let (x, y) = (x + rng.range(-5.0, 5.0), y + rng.range(-5.0, 5.0));
@@ -113,6 +119,56 @@ impl Land {
             }
         }
         l
+    }
+
+    /// Call after any change to the trinkets.
+    pub fn rearranged(&mut self) {
+        self.rev += 1;
+        let solid = self.trinkets.iter().filter(|t| t.item.info().solid);
+        self.blocks = solid
+            .map(|t| {
+                let i = t.item.info();
+                Stone { at: vec3(t.at.x, self.base(t.at), t.at.y), r: i.foot * 0.95, tall: i.tall * 1.05 }
+            })
+            .collect();
+    }
+    /// Is there room for something here? `moving` is the trinket being moved.
+    pub fn fits(&self, item: Item, q: Vec2, moving: Option<usize>) -> bool {
+        let i = item.info();
+        let h = self.base(q);
+        let out = q + q.normalize_or_zero() * i.foot * 0.8;
+        (moving.is_some() || self.trinkets.len() < MAX_TRINKETS)
+            && vec3(out.x, h + 0.02, out.y).length() < 0.965
+            && vec3(q.x, h + i.tall, q.y).length() < 0.95
+            && self.stones.iter().all(|s| q.distance(vec2(s.at.x, s.at.z)) > s.r * 1.08 + i.foot * 0.95)
+            && self.trinkets.iter().enumerate().all(|(n, t)| Some(n) == moving || q.distance(t.at) > (t.item.info().foot + i.foot) * 0.95)
+    }
+    /// The closest place to `q` with room for something, if any is near.
+    pub fn nearest(&self, item: Item, q: Vec2, moving: Option<usize>) -> Option<Vec2> {
+        if self.fits(item, q, moving) {
+            return Some(q);
+        }
+        (1..=40).find_map(|r| {
+            (0..32).map(|a| q + Vec2::from_angle(a as f32 / 32.0 * std::f32::consts::TAU) * r as f32 * 0.0125).find(|p| self.fits(item, *p, moving))
+        })
+    }
+    /// Is this spot under a trinket? Plants there are hidden.
+    pub fn covered(&self, q: Vec2) -> bool {
+        self.trinkets.iter().any(|t| {
+            let i = t.item.info();
+            q.distance(t.at) < i.foot * if i.solid { 0.95 } else { 0.6 }
+        })
+    }
+    /// The middle of the solid trinket over a place in creature space.
+    pub fn block_at(&self, x: f32, y: f32) -> Option<(f32, f32)> {
+        let q = Self::spot(x, y);
+        self.blocks.iter().find(|b| b.top(q).is_some()).map(|b| (b.at.x * R + C, b.at.z * R + C))
+    }
+    /// Which way is up from the ground.
+    pub fn slope(&self, q: Vec2) -> Vec3 {
+        let e = 0.03;
+        let rise = |d: Vec2| self.base(q + d) - self.base(q - d);
+        vec3(-rise(vec2(e, 0.0)), 2.0 * e, -rise(vec2(0.0, e))).normalize()
     }
 
     /// A random spot on the level disc.
@@ -169,12 +225,12 @@ impl Land {
     pub fn h(&self, x: f32, y: f32) -> f32 {
         let q = Self::spot(x, y);
         let g = self.base(q);
-        self.stones.iter().filter_map(|s| s.top(q)).fold(g, f32::max) * RZ + CZ
+        self.stones.iter().chain(&self.blocks).filter_map(|s| s.top(q)).fold(g, f32::max) * RZ + CZ
     }
     pub fn stony(&self, x: f32, y: f32) -> bool {
         let q = Self::spot(x, y);
         let g = self.base(q);
-        self.stones.iter().filter_map(|s| s.top(q)).any(|t| t > g)
+        self.stones.iter().chain(&self.blocks).filter_map(|s| s.top(q)).any(|t| t > g)
     }
     pub fn earthy(&self, x: f32, y: f32) -> bool {
         self.field(Self::spot(x, y)) < 0.46
