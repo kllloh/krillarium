@@ -1,5 +1,6 @@
 //! What pearls can buy: decorations to place in the globe, and better gear.
 
+use crate::genes::Kind;
 use macroquad::math::Vec2;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -45,6 +46,13 @@ pub const GEAR: [(&str, f64, &str); 4] = [
     ("Thermostat", 60.0, "Halves the swing of the seasons."),
     ("Soft lamp", 50.0, "Strong light no longer scorches plants."),
     ("Compost", 45.0, "Litter feeds the plants 50% faster."),
+];
+
+/// Animals for sale: kind, how many come, price and what they are like.
+pub const STOCK: [(Kind, usize, &str, f64, &str); 3] = [
+    (Kind::Krill, 5, "5 krill", 10.0, "Wild krill to restock the pond."),
+    (Kind::Beetle, 3, "3 beetles", 8.0, "They tidy up fallen litter."),
+    (Kind::Firefly, 3, "3 fireflies", 8.0, "They need ferns, and glow at night."),
 ];
 
 /// One decoration standing in the globe.

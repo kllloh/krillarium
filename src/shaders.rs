@@ -20,9 +20,15 @@ uniform vec4 u_up;      // screen up, 0
 uniform vec4 u_water;   // level, bloom, rot, wilt
 uniform vec4 u_season;  // spring, summer, autumn, winter
 uniform vec4 u_grow;    // fern, weed, moss, flowers
-uniform vec4 u_grow2;   // weeds shown, mushrooms shown, 0, 0
+uniform vec4 u_grow2;   // weeds shown, mushrooms shown, warmth of weed and of land plants
 uniform vec4 u_cam;     // clip = (plane - xy) * zw
 uniform vec4 u_extra;
+// Strains bred in warmth turn golden, and those bred in the cold bluer.
+vec3 strain(vec3 c, float w) {
+    float l = dot(c, vec3(0.35, 0.55, 0.10));
+    vec3 t = w > 0.0 ? vec3(1.55, 1.15, 0.35) : vec3(0.70, 0.98, 1.65);
+    return mix(c, t * l, min(abs(w), 1.0) * 0.62);
+}
 uniform vec4 u_ripples[8]; // x, z, age, strength
 uniform vec4 u_flies[6];   // position, brightness
 
@@ -173,6 +179,7 @@ void main() {
         base = mix(base, warm * (0.55 + base.g * 0.7), turned);
         base = mix(base, vec3(0.62, 0.48, 0.30) * (0.6 + base.g * 0.6), u_water.w);
     }
+    if (kind > 0.5 && kind < 3.5) base = strain(base, kind > 1.5 && kind < 2.5 ? u_grow2.z : u_grow2.w);
     if (leafy) {
         // Drawn edge and midrib.
         base *= 1.0 - 0.42 * smoothstep(0.70, 0.95, v_k.w);
@@ -264,6 +271,7 @@ void main() {
         float m = u_grow.z * 1.05 - v_c.g - (grain - 0.5) * 0.10;
         vec3 moss = mix(vec3(0.20, 0.50, 0.33), vec3(0.45, 0.72, 0.36), smoothstep(0.3, 0.75, soft * 0.6 + grain * 0.4));
         moss = mix(moss, vec3(0.78, 0.62, 0.28), smoothstep(0.4, 0.9, u_season.z) * smoothstep(0.4, 0.7, noise(p.xz * 10.0)) * 0.8);
+        moss = strain(moss, u_grow2.w);
         moss = mix(moss, vec3(0.62, 0.54, 0.32), u_water.w);
         c = mix(c, c * 0.62, smoothstep(-0.05, 0.0, m) * e);
         c = mix(c, moss, smoothstep(0.0, 0.02, m) * e);
@@ -283,7 +291,7 @@ attribute vec4 in_color;
 attribute vec4 in_params; // along body, swing, flap, leg phase or height in the eye
 attribute vec4 i_pos;     // position, size
 attribute vec4 i_dir;     // heading, phase
-attribute vec4 i_tint;    // paleness, kind, lantern, sleep (plus 2 while blinking)
+attribute vec4 i_tint;    // paleness, kind, lantern (or heat strain), sleep (plus 2 while blinking)
 varying vec3 v_p; varying vec3 v_n; varying vec4 v_c; varying vec4 v_k; varying float v_e;
 void main() {
     vec3 o = in_pos;
@@ -338,6 +346,7 @@ void main() {
         vec3 lid = v_k.y < 0.5 ? vec3(0.98, 0.42, 0.34) : v_k.y < 1.5 ? vec3(0.17, 0.45, 0.50) : vec3(0.85, 0.40, 0.33);
         base = mix(lid, INK, smoothstep(0.13, 0.07, v_e - (1.02 - 0.80 * v_k.w)));
     } else if (eye && v_k.w > 0.9) base = vec3(0.90, 0.36, 0.32) * (v_k.y > 0.5 && v_k.y < 1.5 ? vec3(0.2, 1.1, 1.4) : vec3(1.0));
+    if (!eye) base = strain(base, v_k.y > 1.5 ? (v_k.y - 2.5) * 2.0 : v_k.z);
     base = mix(base, vec3(0.86, 0.80, 0.74), v_k.x * 0.7);
     vec3 c = lit(base, n, v_p, v_c.a > 0.5 ? 0.7 : 0.35);
     if (v_k.y < 0.5) {

@@ -1,5 +1,6 @@
 mod audio;
 mod canvas;
+mod genes;
 mod gfx;
 mod land;
 mod models;
@@ -286,8 +287,9 @@ async fn shot(mut screen: Screen, path: &str) {
         app.tool = Some(ui::Tool::Remove);
         (0..200).for_each(|_| app.update(1.0 / 60.0));
     }
-    if std::env::args().any(|a| a == "--shop") {
+    if let Some(tab) = arg("--shop") {
         app.shop = true;
+        app.living = tab == "animals";
     }
     if let Some(what) = arg("--pick") {
         assert!(app.inspect_any(&what), "no {what} in sight");

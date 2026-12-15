@@ -6,6 +6,7 @@
 use crate::gfx::{Creature, Eye, Frame, Look, Spark, RIGHT as AHEAD};
 use crate::land::{noise, smooth, to_globe, Land, C, CZ, R, RZ, SPAN, Stone};
 use crate::shop::{Item, Trinket};
+use crate::genes::Genes;
 use crate::sim::{Bug, BugKind, Krill, Rng, Sim};
 use crate::stats::Subject;
 use macroquad::math::{vec2, vec3, vec4, Vec2, Vec3};
@@ -367,6 +368,22 @@ impl Scene {
         }
     }
 
+    /// Give animals that have just come in a place, and a sparkle each.
+    pub fn arrive(&mut self, sim: &mut Sim) {
+        let (krill, bugs): (Vec<bool>, Vec<bool>) = (sim.krill.iter().map(|k| !k.placed).collect(), sim.bugs.iter().map(|b| !b.placed).collect());
+        self.animate(sim, 0.0, 1.0);
+        let new = |fresh: Vec<bool>, at: Vec<[f32; 3]>| fresh.into_iter().zip(at).filter(|f| f.0).map(|f| to_globe(f.1)).collect::<Vec<_>>();
+        let mut spots = new(krill, sim.krill.iter().map(|k| k.pos).collect());
+        spots.extend(new(bugs, sim.bugs.iter().map(|b| b.pos).collect()));
+        for p in spots {
+            self.greet(p);
+            for _ in 0..5 {
+                let v = vec3(self.rng.range(-0.05, 0.05), self.rng.range(0.02, 0.10), self.rng.range(-0.05, 0.05));
+                self.add(Mote { look: Look::Star, v, size: 0.018, grow: -0.012, life: 1.4, glow: 0.8, color: [1.0, 0.95, 0.75, 1.0], ..mote(Way::Drift, p) });
+            }
+        }
+    }
+
     /// A soft wink of light where something was picked.
     pub fn greet(&mut self, p: Vec3) {
         let on = p + self.eye.view * (1.05 - p.dot(self.eye.view));
@@ -555,7 +572,8 @@ impl Scene {
         let mut want = [a.cos() * speed, a.sin() * speed, lift];
         // Turn back towards open water before reaching the glass or the bank.
         let ahead = [0, 1, 2].map(|i| k.pos[i] + k.vel[i] * 0.7);
-        if !free(ahead) {
+        let meant = [0, 1, 2].map(|i| k.pos[i] + want[i] * 0.4);
+        if !free(ahead) || !free(meant) {
             let pool = self.land.pool * R + C;
             let home = vec2(pool.x + 24.0 * a.sin() - k.pos[0], pool.y + 24.0 * a.cos() - k.pos[1]).normalize_or_zero();
             let going = vec2(k.vel[0], k.vel[1]).normalize_or_zero();
@@ -573,6 +591,10 @@ impl Scene {
                 }
             }
             want = [best.1.x * speed, best.1.y * speed, (best.2 * speed).clamp(-24.0, 24.0)];
+            if best.0 < -8.0 && free([k.pos[0], k.pos[1], k.pos[2] + 3.0]) {
+                // Boxed in on every side, so the way out is up.
+                want = [best.1.x * 3.0, best.1.y * 3.0, 24.0];
+            }
         }
         // Sleepers sink to a resting place just off the bottom, and hang there.
         let bed = self.land.h(k.pos[0], k.pos[1]) + 6.0 + 12.0 * (own * 3.3).fract();
@@ -1012,6 +1034,7 @@ impl Scene {
             moss,
             flowers,
             shrooms,
+            strains: [hue(&sim.plant_genes[0]), (hue(&sim.plant_genes[1]) + hue(&sim.plant_genes[2])) / 2.0],
             ..Default::default()
         };
         // Rings widen and fade, and are fully gone before they are dropped.
@@ -1023,7 +1046,7 @@ impl Scene {
             let size = krill_size(k);
             let nap = k.sleep.max(0.0);
             let p = to_globe(k.pos) + Vec3::Y * 0.005 * nap * (self.time * 1.1 + k.lifespan as f32 * 9.0).sin();
-            f.krill.push(Creature { pos: [p.x, p.y, p.z, size], dir: [d.x, d.y, d.z, k.phase], tint: [1.0 - smooth(0.2, 0.75, k.health as f32), 0.0, 0.0, self.lids(k.lifespan, nap)] });
+            f.krill.push(Creature { pos: [p.x, p.y, p.z, size], dir: [d.x, d.y, d.z, k.phase], tint: [1.0 - smooth(0.2, 0.75, k.health as f32), 0.0, hue(&k.genes), self.lids(k.lifespan, nap)] });
         }
         for (n, b) in sim.bugs.iter().enumerate().filter(|(_, b)| b.placed) {
             let d = self.facing.get(sim.krill.len() + n).map_or(AHEAD, |d| d.1);
@@ -1032,10 +1055,10 @@ impl Scene {
             let lids = self.lids(b.lifespan, nap);
             let grown = 0.7 + 0.3 * smooth(0.05, 0.22, b.mass as f32);
             if b.kind == BugKind::Beetle {
-                f.beetles.push(Creature { pos: [p.x, p.y - 0.002, p.z, 0.062 * grown], dir: [d.x, 0.0, d.z, b.phase], tint: [0.0, 1.0, 0.0, lids] });
+                f.beetles.push(Creature { pos: [p.x, p.y - 0.002, p.z, 0.062 * grown], dir: [d.x, 0.0, d.z, b.phase], tint: [0.0, 1.0, hue(&b.genes), lids] });
             } else {
                 let on = lantern(b) * (0.15 + 0.85 * dark) * (1.0 - nap);
-                f.fireflies.push(Creature { pos: [p.x, p.y, p.z, 0.050 * grown], dir: [d.x, d.y * 0.4, d.z, b.phase], tint: [0.0, 2.0, on, lids] });
+                f.fireflies.push(Creature { pos: [p.x, p.y, p.z, 0.050 * grown], dir: [d.x, d.y * 0.4, d.z, b.phase], tint: [0.0, 2.5 + 0.45 * hue(&b.genes), on, lids] });
                 if on > 0.05 {
                     let at = p - d * 0.01;
                     f.sparks[2].push(Spark::new(Look::Glow, at, 0.10, [0.80, 1.0, 0.30, 0.85 * on * dark], 0.0, 1.0, 1.0));
@@ -1158,7 +1181,14 @@ impl Scene {
 }
 
 fn krill_size(k: &Krill) -> f32 {
-    0.048 + 0.085 * smooth(0.02, 0.34, k.mass as f32)
+    // Thrifty strains stay slighter.
+    (0.048 + 0.085 * smooth(0.02, 0.34, k.mass as f32)) * (1.0 - 0.16 * k.genes.lean as f32)
+}
+/// The colour of a strain: -1 for the coldest kind, 1 for the warmest.
+fn hue(g: &Genes) -> f32 {
+    // Small differences barely show.
+    let w = (g.warm / 6.0).clamp(-1.0, 1.0) as f32;
+    w * w.abs().sqrt()
 }
 
 /// How brightly a firefly shines just now, in slow pulses.

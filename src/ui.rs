@@ -6,7 +6,8 @@ use crate::canvas::*;
 use crate::gfx::{Eye, Frame, Look, Spark};
 use crate::land::{Brush, Shape};
 use crate::scene::{Flourish, Scene, RS, VIEW_H, VIEW_W, Removal};
-use crate::shop::{Item, Trinket, GEAR, MAX_TRINKETS};
+use crate::genes::{Genes, Kind};
+use crate::shop::{Item, Trinket, GEAR, MAX_TRINKETS, STOCK};
 use crate::sim::{Mood, Sample, Sim};
 use crate::stats::{self, Subject};
 
@@ -110,6 +111,10 @@ pub struct App {
     flick: f32,
     pub pearls: f64,
     pub shop: bool,
+    /// The shop is showing its animals.
+    pub living: bool,
+    /// Each kind's average traits when last reported on.
+    told: Option<[Genes; 6]>,
     placing: Option<Placing>,
     /// The tool in hand, while building.
     pub tool: Option<Tool>,
@@ -148,6 +153,8 @@ impl App {
             flick: 0.0,
             pearls: PURSE,
             shop: false,
+            living: false,
+            told: None,
             placing: None,
             tool: None,
             brush: 1,
@@ -249,9 +256,56 @@ impl App {
             let before = self.sim.day;
             self.sim.advance(dt as f64 * self.speed as f64 / DAY_SECONDS);
             self.pearls = (self.pearls + self.sim.earnings() * (self.sim.day - before)).min(99_999.0);
+            self.report();
             // Creatures hurry a little in time-lapse, but stay watchable.
             self.scene.animate(&mut self.sim, dt * self.speed.sqrt().min(1.8), self.speed);
         }
+    }
+
+    /// Say so when a kind has clearly changed since it was last mentioned.
+    fn report(&mut self) {
+        let many = |s: &Sim, k: Kind| match k {
+            Kind::Krill => s.krill.len(),
+            Kind::Beetle | Kind::Firefly => s.bugs.len() / 2,
+            _ => 99,
+        };
+        let sim = &self.sim;
+        let Some(told) = &mut self.told else {
+            self.told = Some(Kind::ALL.map(|k| sim.strain(k).unwrap_or_default()));
+            return;
+        };
+        if self.note.is_some() {
+            return;
+        }
+        for k in Kind::ALL {
+            let Some(now) = sim.strain(k).filter(|_| many(sim, k) >= 6) else { continue };
+            let was = &mut told[k as usize];
+            if let Some(news) = k.news(*was, now) {
+                *was = now;
+                self.note = Some((news, 8.0));
+                self.cues.push(Cue::Chime);
+                return;
+            }
+            // A trait that fades can be news again when it returns.
+            was.tough = was.tough.min(now.tough);
+            was.lean = was.lean.min(now.lean);
+        }
+    }
+    /// Buy a few animals. False if they cannot come in.
+    fn restock(&mut self, i: usize) -> bool {
+        let (kind, n, name, price, _) = STOCK[i];
+        if !self.sim.stock(kind, n) {
+            self.say(format!("There is no room for more {}.", kind.name().to_lowercase()));
+            return false;
+        }
+        self.pearls -= price;
+        self.scene.arrive(&mut self.sim);
+        // Newcomers shift the average; that is not evolution.
+        self.told = None;
+        self.changed = true;
+        self.cues.extend([Cue::Splash, Cue::Chime]);
+        self.say(format!("{name} let in. As much dead matter went out, so the seal holds."));
+        true
     }
 
     fn ease_zoom(&mut self, dt: f32) {
@@ -725,8 +779,10 @@ impl App {
         let (x, y) = (room - 46.0, 10.0);
         let placing = self.placing.is_some();
         let label = if placing { "Cancel" } else if self.shop { "Close" } else { "Shop" };
-        if self.button(cv, x, y, 38.0, label, self.shop || placing, Some("Spend pearls on decorations and better gear.")) {
+        if self.button(cv, x, y, 38.0, label, self.shop || placing, Some("Spend pearls on animals, decorations and better gear.")) {
             self.shop = !self.shop && !placing;
+            // An empty pond is the likeliest reason to come.
+            self.living = self.living || self.sim.krill.is_empty();
             self.placing = None;
             self.watch = None;
             self.tool = None;
@@ -819,6 +875,34 @@ impl App {
                 cv.line((x - 5.5, y - 1.0), (x + 5.5, y - 1.0), 1.6, SAND);
                 cv.dot(x, y + 2.5, 1.5, SAND);
             }
+            10 => {
+                // A krill, head to the right.
+                let p = [(-8.5, 5.0), (-5.0, 1.0), (0.0, -1.5), (5.0, -1.0)];
+                for (i, w) in p.windows(2).enumerate() {
+                    cv.line((x + w[0].0, y + w[0].1), (x + w[1].0, y + w[1].1), 1.6 + i as f32 * 0.7, CORAL);
+                }
+                for i in 0..4 {
+                    let lx = x - 3.0 + i as f32 * 2.5;
+                    cv.line((lx, y + 1.5), (lx - 1.5, y + 5.0), 0.6, rgb(0xffb59c));
+                }
+                cv.line((x + 6.0, y - 2.0), (x + 9.5, y - 7.0), 0.5, rgb(0xffb59c));
+                cv.dot(x + 6.0, y - 2.0, 1.5, FOAM);
+                cv.dot(x + 6.4, y - 2.0, 0.8, INK);
+            }
+            11 | 12 => {
+                let fly = n == 12;
+                for i in -1..=1 {
+                    let lx = x + i as f32 * 3.2;
+                    cv.line((lx - 1.0, y - 6.0), (lx + 1.0, y + 6.5), 0.6, INK);
+                }
+                if fly {
+                    cv.dot(x - 5.0, y, 5.2, [1.0, 0.95, 0.4, 0.35]);
+                    cv.line((x - 5.5, y), (x - 3.0, y), 2.6, rgb(0xfff07a));
+                }
+                cv.line((x - 2.0, y), (x + 2.5, y), if fly { 2.9 } else { 4.6 }, if fly { rgb(0x5a4150) } else { TEAL });
+                cv.line((x - 5.0, y), (x + 4.0, y), 0.4, INK);
+                cv.dot(x + 6.5, y, 2.5, if fly { CORAL } else { INK });
+            }
             _ => {
                 let wall = rgb(0xf2d19e);
                 for (dx, top, w) in [(-7.5, -1.0, 4.5), (3.0, -1.0, 4.5), (-3.0, -4.0, 6.0)] {
@@ -843,7 +927,7 @@ impl App {
         let fill = if owned { rgb(0x1d4a4c) } else if hot { rgb(0x2a6c7c) } else { rgb(0x1f4f60) };
         cv.card(x, y, w, 41.0, 6.0, fill, if hot && !owned { AQUA } else { INK }, 0.8, 0.14);
         cv.dot(x + 16.0, y + 20.5, 12.5, WELL);
-        if n < 6 {
+        if n < 6 || n >= 10 {
             Self::picture_of(cv, n, x + 16.0, y + 20.5);
         } else {
             let (id, c) = [(3, AQUA), (2, CORAL), (0, SAND), (4, LEAF)][n - 6];
@@ -872,11 +956,20 @@ impl App {
     fn shop_window(&mut self, cv: &mut Canvas, x: f32, y: f32) {
         cv.card(x, y, SHOP_W, SHOP_H, 13.0, [CARD[0], CARD[1], CARD[2], 0.97], INK, 1.2, 0.16);
         cv.text("Shop", x + 13.0, y + 11.0, 15.0, FOAM, Align::Left);
+        for (i, (label, hint)) in [("Supplies", "Decorations and upgrades."), ("Animals", "Restock the globe, and see how each kind has adapted.")].into_iter().enumerate() {
+            if self.button(cv, x + 62.0 + i as f32 * 59.0, y + 9.5, 55.0, label, self.living == (i == 1), Some(hint)) {
+                self.living = i == 1;
+                return;
+            }
+        }
         let n = format!("{:.0}", self.pearls.floor());
         cv.text(&n, x + SHOP_W - 13.0, y + 12.0, 12.0, FOAM, Align::Right);
         Self::pearl(cv, x + SHOP_W - 21.0 - n.len() as f32 * 6.6, y + 16.2, 4.6);
         let w = (SHOP_W - 30.0) / 2.0;
         let spot = |i: usize, top: f32| (x + 12.0 + (i % 2) as f32 * (w + 6.0), top + (i / 2) as f32 * 45.0);
+        if self.living {
+            return self.living_page(cv, x, y, w);
+        }
         cv.text("Decorations", x + 14.0, y + 31.0, 8.6, SAND, Align::Left);
         for (i, item) in Item::ALL.into_iter().enumerate() {
             let info = item.info();
@@ -900,6 +993,46 @@ impl App {
                 self.cues.push(Cue::Chime);
                 self.say(format!("{name} fitted."));
             }
+        }
+    }
+
+    /// Animals for sale, and how far every kind has come from the wild.
+    fn living_page(&mut self, cv: &mut Canvas, x: f32, y: f32, w: f32) {
+        cv.text("Wild animals", x + 14.0, y + 31.0, 8.6, SAND, Align::Left);
+        for (i, (_, _, name, price, blurb)) in STOCK.into_iter().enumerate() {
+            let (tx, ty) = (x + 12.0 + (i % 2) as f32 * (w + 6.0), y + 42.0 + (i / 2) as f32 * 45.0);
+            if self.tile(cv, 10 + i, tx, ty, w, name, price, blurb, false) {
+                self.restock(i);
+            }
+        }
+        for (i, l) in wrap("They are swapped for dead matter of the same weight.", 31).iter().enumerate() {
+            cv.text(l, x + 26.0 + w, y + 97.0 + i as f32 * 10.0, 7.8, AQUA, Align::Left);
+        }
+
+        let top = y + 137.0;
+        cv.text("How each kind has evolved", x + 14.0, top, 8.6, SAND, Align::Left);
+        let cols = [x + 14.0, x + 102.0, x + 154.0, x + 214.0, x + SHOP_W - 14.0];
+        for (i, k) in Kind::ALL.into_iter().enumerate() {
+            let ty = top + 15.0 + i as f32 * 17.0;
+            let c = [CORAL, SKY, SAND, AQUA, MOSS, LEAF][i];
+            if self.over(x, ty - 4.0, SHOP_W, 17.0) {
+                self.hint = Some(k.explain());
+            }
+            cv.dot(cols[0] + 3.0, ty + 4.0, 2.6, c);
+            cv.text(k.name(), cols[0] + 10.0, ty, 8.6, FOAM, Align::Left);
+            let Some(g) = self.sim.strain(k) else {
+                cv.text("None left", cols[1], ty, 8.2, CORAL, Align::Left);
+                continue;
+            };
+            let warm = if g.warm > 1.0 { SAND } else if g.warm < -1.0 { SKY } else { AQUA };
+            cv.text(&format!("Likes {:.0}C", k.best() + g.warm), cols[1], ty, 8.2, warm, Align::Left);
+            for (j, (name, v)) in k.traits().into_iter().zip([g.tough, g.lean]).enumerate() {
+                cv.text(&format!("{name} {:.0}%", v * 100.0), cols[2 + j], ty, 8.2, if v >= 0.2 { LEAF } else { AQUA }, Align::Left);
+            }
+            cv.text(&if g.age < 0.5 { "Wild".into() } else { format!("Gen {:.0}", g.age) }, cols[4], ty, 8.2, FOAM, Align::Right);
+        }
+        for (i, l) in wrap("Young differ a little from their parents, and those that suit the tank have more young. Change it slowly and life will follow.", 66).iter().enumerate() {
+            cv.text(l, x + 14.0, top + 121.0 + i as f32 * 10.0, 7.6, AQUA, Align::Left);
         }
     }
 
@@ -952,7 +1085,7 @@ impl App {
             };
             (text.into(), AQUA)
         } else if silent {
-            ("The pond has fallen silent. Press New tank to begin again.".into(), CORAL)
+            ("The pond has fallen silent. Buy krill in the Shop, or press New tank.".into(), CORAL)
         } else if let Some((n, _)) = &self.note {
             (n.clone(), FOAM)
         } else {
@@ -1141,7 +1274,7 @@ impl App {
         }
         let sure = self.confirm > 0.0;
         if self.button(cv, x + half + 4.0, y, half, if sure { "Sure?" } else { "New tank" }, sure, Some("Seal a fresh tank. Your pearls and upgrades stay, and decorations are refunded.")) {
-            if sure || self.sim.silent() {
+            if sure || self.sim.silent() && self.pearls < STOCK[0].3 {
                 let (speed, seed, sound) = (self.resume, self.seed + 1, self.sound);
                 let refund: f64 = self.scene.land.trinkets.iter().map(|t| t.item.info().price).sum();
                 let (pearls, gear) = (self.pearls + refund, self.sim.gear);
@@ -1158,7 +1291,9 @@ impl App {
         let s = &self.sim;
         let moist = s.moisture();
         self.gauge(cv, y, "Oxygen", pct(s.oxygen()), s.oxygen(), (0.4, 99.0));
-        self.gauge(cv, y + 11.0, "Warmth", format!("{:.0}C", s.temp), (s.temp - 5.0) / 35.0, (11.0 / 35.0, 21.0 / 35.0));
+        // The lit range is what the krill now living here like.
+        let mid = (s.comfort() - 5.0) / 35.0;
+        self.gauge(cv, y + 11.0, "Warmth", format!("{:.0}C", s.temp), (s.temp - 5.0) / 35.0, (mid - 5.0 / 35.0, mid + 5.0 / 35.0));
         self.gauge(cv, y + 22.0, "Soil", pct(moist), moist, (0.35, 0.82));
         self.gauge(cv, y + 33.0, "Nutrient", format!("{:.1}", s.nutrients), s.nutrients / 15.0, (0.06, 99.0));
         self.gauge(cv, y + 44.0, "Algae", format!("{:.1}", s.algae), s.algae / 50.0, (0.016, 0.6));
@@ -1453,6 +1588,49 @@ mod tests {
         app.draw(&mut cv, at(200.0, true, true), 3.0);
         app.draw(&mut cv, at(240.0, true, false), 3.0);
         assert!(yaw(&app) == was && app.cam != cam);
+    }
+
+    #[test]
+    fn animals_can_be_bought() {
+        let mut app = App::new(3);
+        let mut cv = Canvas::new(640.0, 360.0);
+        (0..30).for_each(|_| app.update(1.0 / 60.0));
+        // Everything has died, and the seal is kept as they return.
+        app.sim.krill.clear();
+        app.sim.bugs.clear();
+        app.sim.cysts = 0.0;
+        assert!(app.sim.silent());
+        app.pearls = 27.0;
+        let before = app.sim.totals();
+        click(&mut app, &mut cv, 640.0 - PANEL_W - 30.0, 16.0);
+        assert!(app.shop && app.living);
+        let (x, y) = ((468.0 - SHOP_W) / 2.0, 10.0);
+        for (dx, dy) in [(60.0, 60.0), (210.0, 60.0), (60.0, 105.0)] {
+            click(&mut app, &mut cv, x + dx, y + dy);
+        }
+        assert_eq!((app.sim.krill.len(), app.sim.bugs.len(), app.pearls), (5, 6, 1.0));
+        assert!(app.sim.krill.iter().all(|k| k.placed) && app.sim.bugs.iter().all(|b| b.placed) && app.changed);
+        for (a, b) in before.iter().zip(app.sim.totals()) {
+            assert!((a - b).abs() < 1e-9);
+        }
+        click(&mut app, &mut cv, x + 60.0, y + 60.0);
+        assert_eq!(app.sim.krill.len(), 5, "no pearls left");
+        // And back to the other page.
+        click(&mut app, &mut cv, x + 90.0, y + 16.0);
+        assert!(app.shop && !app.living);
+    }
+
+    #[test]
+    fn evolution_is_reported_once() {
+        let mut app = App::new(3);
+        app.update(0.1);
+        app.note = None;
+        app.sim.krill.iter_mut().for_each(|k| k.genes.warm += 3.0);
+        app.update(0.1);
+        assert!(app.note.as_ref().unwrap().0.contains("adapted to warmth"), "{:?}", app.note);
+        app.note = None;
+        app.update(0.1);
+        assert!(app.note.is_none(), "{:?}", app.note);
     }
 
     #[test]

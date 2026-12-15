@@ -5,7 +5,10 @@
 //!   oxygen    o2 (air) + o2 (water) + co2
 //!   nutrients dissolved + locked in stone + NUTRIENT_RATIO * organic matter
 //!   water     pond + soil + vapour
+//! Animals bought in the shop are swapped for the same weight of dead matter.
 //! Time is measured in days.
+
+use crate::genes::{Genes, Kind};
 
 /// Nutrient bound up in each unit of organic carbon.
 pub const NUTRIENT_RATIO: f64 = 0.25;
@@ -18,7 +21,7 @@ pub const MAX_KRILL: usize = 130;
 pub const KRILL_LAYS: f64 = 0.42;
 pub const BUG_LAYS: f64 = 0.3;
 /// Beetles and fireflies are each capped at this many.
-const MAX_BUGS: usize = 26;
+pub const MAX_BUGS: usize = 26;
 /// Days in a year; each season is a quarter of it.
 pub const YEAR: f64 = 48.0;
 /// Biology advances in fixed steps of this many days.
@@ -80,6 +83,7 @@ pub struct Krill {
     pub lifespan: f64,
     pub health: f64,
     pub rest: f64,
+    pub genes: Genes,
     // Movement belongs to the scene; it has no effect on the biology.
     pub pos: [f32; 3],
     pub vel: [f32; 3],
@@ -89,8 +93,9 @@ pub struct Krill {
     pub sleep: f32,
 }
 impl Krill {
-    fn new(mass: f64, age: f64, rng: &mut Rng) -> Self {
+    fn new(mass: f64, age: f64, genes: Genes, rng: &mut Rng) -> Self {
         Krill {
+            genes,
             mass,
             peak: mass,
             age,
@@ -122,6 +127,7 @@ pub struct Bug {
     pub lifespan: f64,
     pub health: f64,
     pub rest: f64,
+    pub genes: Genes,
     // As with krill, movement belongs to the scene.
     pub pos: [f32; 3],
     pub vel: [f32; 3],
@@ -131,8 +137,9 @@ pub struct Bug {
     pub sleep: f32,
 }
 impl Bug {
-    fn new(kind: BugKind, mass: f64, rng: &mut Rng) -> Self {
+    fn new(kind: BugKind, mass: f64, genes: Genes, rng: &mut Rng) -> Self {
         Bug {
+            genes,
             kind,
             mass,
             age: 0.0,
@@ -204,6 +211,10 @@ pub struct Sim {
     pub krill: Vec<Krill>,
     pub bugs: Vec<Bug>,
     pub bug_eggs: f64,
+    /// Average traits of each plant, by `Plant`, and of the resting eggs:
+    /// krill, beetles, fireflies.
+    pub plant_genes: [Genes; 3],
+    pub egg_genes: [Genes; 3],
     pub pond: f64,
     pub soil: f64,
     pub vapour: f64,
@@ -237,11 +248,15 @@ impl Sim {
         let krill = (0..18)
             .map(|_| {
                 let (m, a) = (rng.range(0.15, 0.45) as f64, rng.range(2.0, 18.0) as f64);
-                Krill::new(m, a, &mut rng)
+                let g = Genes::default().varied(1.0, &mut rng);
+                Krill::new(m, a, g, &mut rng)
             })
             .collect();
         let bugs = (0..11)
-            .map(|i| Bug::new(if i < 6 { BugKind::Beetle } else { BugKind::Firefly }, 0.2, &mut rng))
+            .map(|i| {
+                let g = Genes::default().varied(1.0, &mut rng);
+                Bug::new(if i < 6 { BugKind::Beetle } else { BugKind::Firefly }, 0.2, g, &mut rng)
+            })
             .collect();
         let mut s = Sim {
             day: 0.3,
@@ -261,6 +276,8 @@ impl Sim {
             krill,
             bugs,
             bug_eggs: 0.6,
+            plant_genes: Default::default(),
+            egg_genes: Default::default(),
             pond: 80.0,
             soil: 31.0,
             vapour: 5.0,
@@ -346,24 +363,29 @@ impl Sim {
         a
     }
 
-    /// Moss likes it wet and mild, ferns just damp. Waterweed is slow and steady.
     pub fn growth(&self, p: Plant) -> Growth {
+        self.growth_with(p, &self.plant_genes[p as usize])
+    }
+    /// Moss likes it wet and mild, ferns just damp. Waterweed is slow and steady.
+    /// Every inherited strength costs some speed.
+    fn growth_with(&self, p: Plant, g: &Genes) -> Growth {
         let (t, lamp, wet) = (self.temp, self.light_now, self.moisture());
         let pace = 2f64.powf((t - 20.0) / 10.0);
         let breath = ramp(self.oxygen(), 0.02, 0.3);
-        let food = sat(self.nutrients, 1.6) * sat(self.co2, 9.0);
+        let (thrift, dry) = if p == Plant::Weed { (g.lean, 0.0) } else { (0.0, g.lean) };
+        let food = sat(self.nutrients, 1.6 * (1.0 - 0.6 * thrift)) * sat(self.co2, 9.0);
         // Spring pushes growth on land, winter checks it, autumn drops leaves.
         let [spring, _, autumn, winter] = self.seasons();
         let flush = 1.0 + 0.25 * spring - 0.25 * winter;
         let scorch = if self.gear[2] { 0.0 } else { ramp(lamp, 0.8, 1.0) };
         let (best, half, water, most, base, harm) = match p {
-            Plant::Weed => (21.0, 0.22, 1.0, 60.0, 0.035, 0.3 * ramp(t, 29.0, 35.0) + 0.1 * (1.0 - breath)),
+            Plant::Weed => (21.0, 0.22, 1.0, 60.0, 0.035, 0.3 * ramp(t - g.warm, 29.0, 35.0) + 0.1 * (1.0 - breath)),
             Plant::Moss => {
-                let water = ramp(wet, 0.25, 0.55);
+                let water = ramp(wet, 0.25 - 0.15 * dry, 0.55 - 0.27 * dry);
                 (19.0, 0.2, water, 40.0, 0.035 + 0.01 * autumn, 0.22 * (1.0 - water) + 0.2 * scorch)
             }
             Plant::Fern => {
-                let water = ramp(wet, 0.15, 0.4) * (1.0 - ramp(wet, 0.8, 0.98));
+                let water = ramp(wet, 0.15 - 0.1 * dry, 0.4 - 0.2 * dry) * (1.0 - ramp(wet, 0.8, 0.98));
                 (23.0, 0.28, water, 45.0, 0.03 + 0.04 * autumn, 0.22 * (1.0 - water) + 0.1 * scorch)
             }
         };
@@ -373,22 +395,76 @@ impl Sim {
             Plant::Moss => (self.moss, lamp, 0.55 * flush, 0.07 * pace),
             Plant::Fern => (self.fern, lamp, 0.62 * flush, 0.07 * pace),
         };
-        let (warm, light) = (warmth(t, best, 9.0), sat(seen, half));
-        let gain = rate * warm * light * food * water * (1.0 - mass / most).max(0.0);
+        let (warm, light) = (warmth(t - g.warm, best, 9.0), sat(seen, half * (1.0 - 0.6 * g.tough)));
+        let gain = rate * (1.0 - 0.185 * g.tough) * (1.0 - 0.18 * g.lean) * warm * light * food * water * (1.0 - mass / most).max(0.0);
         Growth { warm, light, food, water, gain, burn, shed: base + harm, stress: (harm / 0.22).min(1.0) }
     }
-    /// What is hurting krill: too little oxygen, and heat or cold.
-    pub fn krill_harm(&self) -> (f64, f64) {
-        (1.0 - ramp(self.oxygen(), 0.12, 0.4), ramp(self.temp, 27.0, 33.0) + ramp(-self.temp, -12.0, -7.0))
+    /// What is hurting a krill: too little oxygen, and heat or cold.
+    pub fn krill_harm(&self, g: &Genes) -> (f64, f64) {
+        let t = self.temp - g.warm;
+        (1.0 - ramp(self.oxygen(), 0.12 - 0.07 * g.tough, 0.4 - 0.2 * g.tough), ramp(t, 27.0, 33.0) + ramp(-t, -12.0, -7.0))
     }
-    /// What is hurting insects: cold, heat, flooding and winter itself.
-    pub fn bug_harm(&self) -> [f64; 4] {
+    /// What is hurting an insect: cold, heat, flooding and winter itself.
+    pub fn bug_harm(&self, g: &Genes) -> [f64; 4] {
+        let t = self.temp - g.warm;
         [
-            0.5 * ramp(-self.temp, -9.0, -4.0),
-            0.6 * ramp(self.temp, 31.0, 36.0),
-            0.5 * ramp(self.moisture(), 0.92, 1.0),
-            0.3 * ramp(self.seasons()[3], 0.45, 0.85), // most adults do not see spring
+            0.5 * ramp(-t, -9.0, -4.0),
+            0.6 * ramp(t, 31.0, 36.0),
+            0.5 * ramp(self.moisture(), 0.92, 1.0) * (1.0 - 0.6 * g.tough),
+            0.3 * ramp(self.seasons()[3], 0.45, 0.85) * (1.0 - 0.4 * g.tough), // most adults do not see spring
         ]
+    }
+    /// What a krill takes of algae and of scraps, and what it burns: shares of
+    /// its mass each day while it is small and has plenty of room to grow.
+    fn krill_meals(&self, g: &Genes) -> (f64, f64, f64) {
+        let gasp = self.krill_harm(g).0;
+        let appetite = warmth(self.temp - g.warm, 21.0, 10.0) * (1.0 - 0.8 * gasp) * (1.0 - 0.3 * g.lean);
+        let need = 1.0 - 0.6 * g.lean;
+        let burn = 0.085 * (1.0 - 0.35 * g.lean) * (1.0 + 0.35 * g.tough);
+        (1.1 * appetite * sat(self.algae * self.algae, 36.0 * need), 0.35 * appetite * sat(self.detritus, 6.0 * need), burn)
+    }
+    /// The same for an insect's one kind of food.
+    fn bug_meals(&self, kind: BugKind, g: &Genes) -> (f64, f64) {
+        let appetite = 0.9 * warmth(self.temp - g.warm, 23.0, 9.0) * (1.0 - 0.3 * g.lean);
+        let need = 1.0 - 0.6 * g.lean;
+        let found = match kind {
+            BugKind::Beetle => sat(self.litter, 2.0 * need),
+            // Grazing eases off when greenery is thin, so it can recover.
+            BugKind::Firefly => sat(self.fern * self.fern, 110.0 * need),
+        };
+        (appetite * found, 0.065 * (1.0 - 0.35 * g.lean) * (1.0 + 0.3 * g.tough))
+    }
+    /// How well an animal does here just now. Mates go by this, and it is
+    /// nothing more than what the animal gains less what it loses.
+    fn krill_fitness(&self, g: &Genes) -> f64 {
+        let (graze, scraps, burn) = self.krill_meals(g);
+        let (gasp, heat) = self.krill_harm(g);
+        0.3 * (graze + scraps) - burn - 1.1 * gasp - 0.8 * heat
+    }
+    fn bug_fitness(&self, kind: BugKind, g: &Genes) -> f64 {
+        let (bite, burn) = self.bug_meals(kind, g);
+        0.3 * bite - burn - self.bug_harm(g).iter().sum::<f64>()
+    }
+    /// The best of a few candidates met at random.
+    fn mate(pool: &[Genes], fitness: impl Fn(&Genes) -> f64, rng: &mut Rng) -> Option<Genes> {
+        if pool.is_empty() {
+            return None;
+        }
+        (0..6).map(|_| pool[(rng.f() * pool.len() as f32) as usize % pool.len()]).max_by(|a, b| fitness(a).total_cmp(&fitness(b)))
+    }
+    /// The average traits of everything of one kind that is alive.
+    pub fn strain(&self, kind: Kind) -> Option<Genes> {
+        let bugs = |k| Genes::mean(self.bugs.iter().filter(|b| b.kind == k).map(|b| b.genes));
+        match kind {
+            Kind::Krill => Genes::mean(self.krill.iter().map(|k| k.genes)),
+            Kind::Beetle => bugs(BugKind::Beetle),
+            Kind::Firefly => bugs(BugKind::Firefly),
+            _ => Some(self.plant_genes[kind as usize - 3]),
+        }
+    }
+    /// The temperature that the tank's own krill like best.
+    pub fn comfort(&self) -> f64 {
+        Kind::Krill.best() + self.strain(Kind::Krill).map_or(self.egg_genes[0].warm, |g| g.warm)
     }
 
     fn step(&mut self, dt: f64) {
@@ -427,6 +503,16 @@ impl Sim {
         let food = sat(self.nutrients, 1.6) * sat(self.co2, 9.0);
         let breath = ramp(self.oxygen(), 0.02, 0.3);
         let [weed, moss, fern] = [Plant::Weed, Plant::Moss, Plant::Fern].map(|p| self.growth(p));
+
+        for p in [Plant::Weed, Plant::Moss, Plant::Fern] {
+            self.plant_genes[p as usize] = self.plant_genes[p as usize].climb(
+                |g| {
+                    let r = self.growth_with(p, g);
+                    r.gain - r.shed
+                },
+                dt,
+            );
+        }
 
         // Algae: fast, light-hungry, shades everything below it.
         let under = light * (-0.022 * self.algae).exp();
@@ -490,22 +576,22 @@ impl Sim {
     }
 
     fn step_krill(&mut self, dt: f64, pace: f64) {
-        let t = self.temp;
-        let (gasp, heat) = self.krill_harm();
         let mut babies = vec![];
         let mut all = std::mem::take(&mut self.krill);
         let count = all.len();
         all.retain_mut(|k| {
             k.age += dt;
             k.rest -= dt;
-            let appetite = k.mass * warmth(t, 21.0, 10.0) * (1.0 - 0.8 * gasp) * (1.0 - k.mass / 0.75).max(0.0) * dt;
-            let graze = (1.1 * appetite * sat(self.algae * self.algae, 36.0)).min(self.algae * 0.5);
-            let scraps = (0.35 * appetite * sat(self.detritus, 6.0)).min(self.detritus * 0.5);
+            let (gasp, heat) = self.krill_harm(&k.genes);
+            let (graze, scraps, burn) = self.krill_meals(&k.genes);
+            let room = k.mass * (1.0 - k.mass / 0.75).max(0.0) * dt;
+            let graze = (graze * room).min(self.algae * 0.5);
+            let scraps = (scraps * room).min(self.detritus * 0.5);
             self.algae -= graze;
             self.detritus -= scraps;
             k.mass += 0.6 * (graze + scraps);
             self.detritus += 0.4 * (graze + scraps);
-            k.mass -= self.respire(0.085 * k.mass * pace * dt, true);
+            k.mass -= self.respire(burn * k.mass * pace * dt, true);
             k.peak = k.peak.max(k.mass);
 
             let hungry = ramp(-k.mass / k.peak, -0.6, -0.4);
@@ -522,8 +608,10 @@ impl Sim {
                     self.detritus += 0.04;
                 }
                 self.cysts += cyst;
+                let was = self.egg_genes[0];
+                self.egg_genes[0] = was.blend(k.genes, cyst / self.cysts.max(0.04));
                 for _ in 0..2 {
-                    let mut b = Krill::new(0.08, 0.0, &mut self.rng);
+                    let mut b = Krill::new(0.08, 0.0, k.genes, &mut self.rng);
                     b.pos = k.pos;
                     b.vel = k.vel;
                     b.placed = k.placed;
@@ -539,6 +627,16 @@ impl Sim {
             }
             alive
         });
+        // The young take after their mother and the best mate she met.
+        if !babies.is_empty() {
+            let pool: Vec<Genes> = all.iter().filter(|k| k.health > 0.6).map(|k| k.genes).collect();
+            let mut rng = self.rng.clone();
+            for b in &mut babies {
+                let mate = Self::mate(&pool, |g| self.krill_fitness(g), &mut rng).unwrap_or(b.genes);
+                b.genes = b.genes.child(mate, &mut rng);
+            }
+            self.rng = rng;
+        }
         all.append(&mut babies);
         self.krill = all;
     }
@@ -546,32 +644,25 @@ impl Sim {
     fn step_bugs(&mut self, dt: f64, pace: f64, winter: f64) {
         let t = self.temp;
         let wet = self.moisture();
-        let harm: f64 = self.bug_harm().iter().sum();
         let mut all = std::mem::take(&mut self.bugs);
-        let mut count = [0; 2];
+        let mut pools = [vec![], vec![]];
         for b in &all {
-            count[b.kind as usize] += 1;
+            pools[b.kind as usize].push(b.genes);
         }
         all.retain_mut(|b| {
             b.age += dt;
             b.rest -= dt;
-            let appetite = b.mass * warmth(t, 23.0, 9.0) * (1.0 - b.mass / 0.6).max(0.0) * dt;
-            let bite = match b.kind {
-                BugKind::Beetle => {
-                    let a = (0.9 * appetite * sat(self.litter, 2.0)).min(self.litter * 0.5);
-                    self.litter -= a;
-                    a
-                }
-                BugKind::Firefly => {
-                    // Grazing eases off when greenery is thin, so it can recover.
-                    let a = (0.9 * appetite * sat(self.fern * self.fern, 110.0)).min(self.fern * 0.5);
-                    self.fern -= a;
-                    a
-                }
+            let harm: f64 = self.bug_harm(&b.genes).iter().sum();
+            let (bite, burn) = self.bug_meals(b.kind, &b.genes);
+            let food = match b.kind {
+                BugKind::Beetle => &mut self.litter,
+                BugKind::Firefly => &mut self.fern,
             };
+            let bite = (bite * b.mass * (1.0 - b.mass / 0.6).max(0.0) * dt).min(*food * 0.5);
+            *food -= bite;
             b.mass += 0.6 * bite;
             self.litter += 0.4 * bite;
-            b.mass -= self.respire(0.065 * b.mass * pace * dt, false);
+            b.mass -= self.respire(burn * b.mass * pace * dt, false);
             let hungry = ramp(-b.mass, -0.07, -0.03);
             let hurt = harm + 0.3 * hungry;
             b.health = (b.health + (if hurt < 0.05 { 0.3 } else { -hurt }) * dt).min(1.0);
@@ -579,6 +670,12 @@ impl Sim {
                 b.rest = self.rng.range(4.0, 8.0) as f64;
                 b.mass -= 0.15;
                 self.bug_eggs += 0.15;
+                let mut rng = self.rng.clone();
+                let mate = Self::mate(&pools[b.kind as usize], |g| self.bug_fitness(b.kind, g), &mut rng).unwrap_or(b.genes);
+                let young = b.genes.child(mate, &mut rng);
+                self.rng = rng;
+                let eggs = &mut self.egg_genes[1 + b.kind as usize];
+                *eggs = eggs.blend(young, (0.3 / self.bug_eggs).min(1.0));
             }
             let alive = b.health > 0.0 && b.age < b.lifespan;
             if !alive {
@@ -587,12 +684,14 @@ impl Sim {
             alive
         });
         // Eggs wait out the winter and hatch when it is mild and damp.
-        let ready = warmth(t, 22.0, 7.0) * ramp(wet, 0.15, 0.4) * ramp(-winter, -0.5, -0.2);
+        let warm = (self.egg_genes[1].warm + self.egg_genes[2].warm) / 2.0;
+        let ready = warmth(t - warm, 22.0, 7.0) * ramp(wet, 0.15, 0.4) * ramp(-winter, -0.5, -0.2);
         if self.bug_eggs >= 0.08 && (self.rng.f() as f64) < 1.2 * ready * self.bug_eggs * dt {
             let kind = if self.rng.f() < 0.5 { BugKind::Beetle } else { BugKind::Firefly };
-            if count[kind as usize] < MAX_BUGS {
+            if pools[kind as usize].len() < MAX_BUGS {
                 self.bug_eggs -= 0.08;
-                let b = Bug::new(kind, 0.08, &mut self.rng);
+                let g = self.egg_genes[1 + kind as usize].varied(1.3, &mut self.rng);
+                let b = Bug::new(kind, 0.08, g, &mut self.rng);
                 all.push(b);
             }
         }
@@ -635,16 +734,20 @@ impl Sim {
 
     pub fn to_text(&mut self) -> String {
         use std::fmt::Write;
-        let mut s = format!("krillarium 3\nrng {}\npools", self.rng.0);
+        let mut s = format!("krillarium 4\nrng {}\npools", self.rng.0);
         for v in self.numbers() {
             let _ = write!(s, " {v}");
         }
+        let join = |g: &Genes| g.numbers().map(|v| v.to_string()).join(" ");
+        for (i, g) in self.plant_genes.iter().chain(&self.egg_genes).enumerate() {
+            let _ = write!(s, "\nstrain {i} {}", join(g));
+        }
         for k in &self.krill {
-            let _ = write!(s, "\nkrill {} {} {} {} {} {}", k.mass, k.peak, k.age, k.lifespan, k.health, k.rest);
+            let _ = write!(s, "\nkrill {} {} {} {} {} {} {}", k.mass, k.peak, k.age, k.lifespan, k.health, k.rest, join(&k.genes));
         }
         for b in &self.bugs {
             let kind = b.kind as u8;
-            let _ = write!(s, "\nbug {kind} {} {} {} {} {}", b.mass, b.age, b.lifespan, b.health, b.rest);
+            let _ = write!(s, "\nbug {kind} {} {} {} {} {} {}", b.mass, b.age, b.lifespan, b.health, b.rest, join(&b.genes));
         }
         for h in &self.history {
             let _ = write!(s, "\npast {} {} {}", h.krill, h.algae, h.plants);
@@ -661,7 +764,7 @@ impl Sim {
         let mut lines = text.lines();
         let pool_count = match lines.next()? {
             "krillarium 1" => 25, // before there were insects
-            "krillarium 2" | "krillarium 3" => 26,
+            "krillarium 2" | "krillarium 3" | "krillarium 4" => 26,
             _ => return None,
         };
         let mut s = Sim::new(1);
@@ -689,14 +792,24 @@ impl Sim {
                     s.numbers().into_iter().zip(&v).for_each(|(a, b)| *a = *b);
                     pools = true;
                 }
-                "krill" if v.len() == 6 && v[0] > 0.0 && v[1] > 0.0 && s.krill.len() < MAX_KRILL + 8 => {
-                    let mut k = Krill::new(v[0], v[2], &mut Rng::new(s.krill.len() as u64 + 1));
+                "strain" if v.len() == 5 && (0.0..6.0).contains(&v[0]) => {
+                    let g = Genes::read(&v[1..])?;
+                    let i = v[0] as usize;
+                    if i < 3 { s.plant_genes[i] = g } else { s.egg_genes[i - 3] = g }
+                }
+                // Before format 4 there were no traits, so everyone is wild.
+                "krill" if (v.len() == 6 || v.len() == 10) && v[0] > 0.0 && v[1] > 0.0 && s.krill.len() < MAX_KRILL + 8 => {
+                    let mut own = Rng::new(s.krill.len() as u64 + 1);
+                    let g = if v.len() == 10 { Genes::read(&v[6..])? } else { Genes::default().varied(1.0, &mut own) };
+                    let mut k = Krill::new(v[0], v[2], g, &mut own);
                     (k.peak, k.lifespan, k.health, k.rest) = (v[1], v[3], v[4], v[5]);
                     s.krill.push(k);
                 }
-                "bug" if v.len() == 6 && v[1] > 0.0 && s.bugs.len() < 2 * MAX_BUGS => {
+                "bug" if (v.len() == 6 || v.len() == 10) && v[1] > 0.0 && s.bugs.len() < 2 * MAX_BUGS => {
                     let kind = if v[0] == 0.0 { BugKind::Beetle } else { BugKind::Firefly };
-                    let mut b = Bug::new(kind, v[1], &mut Rng::new(s.bugs.len() as u64 + 900));
+                    let mut own = Rng::new(s.bugs.len() as u64 + 900);
+                    let g = if v.len() == 10 { Genes::read(&v[6..])? } else { Genes::default().varied(1.0, &mut own) };
+                    let mut b = Bug::new(kind, v[1], g, &mut own);
                     (b.age, b.lifespan, b.health, b.rest) = (v[2], v[3], v[4], v[5]);
                     s.bugs.push(b);
                 }
@@ -749,11 +862,65 @@ impl Sim {
         let mut n = 0;
         while n < 8 && self.cysts >= 0.06 && self.krill.len() < MAX_KRILL {
             self.cysts -= 0.06;
-            let k = Krill::new(0.06, 0.0, &mut self.rng);
+            let g = self.egg_genes[0].varied(1.3, &mut self.rng);
+            let k = Krill::new(0.06, 0.0, g, &mut self.rng);
             self.krill.push(k);
             n += 1;
         }
         n
+    }
+
+    /// Let wild animals in, if there is room for them all. The same weight of
+    /// other matter goes out, so the seal's totals hold. Wild stock is varied,
+    /// which gives evolution something to work on.
+    pub fn stock(&mut self, kind: Kind, n: usize) -> bool {
+        let bug = match kind {
+            Kind::Beetle => Some(BugKind::Beetle),
+            Kind::Firefly => Some(BugKind::Firefly),
+            _ => None,
+        };
+        let full = match bug {
+            Some(k) => self.bugs.iter().filter(|b| b.kind == k).count() + n > MAX_BUGS,
+            None => self.krill.len() + n > MAX_KRILL,
+        };
+        let each = if bug.is_some() { 0.22 } else { 0.3 };
+        if full || !self.give_up(each * n as f64) {
+            return false;
+        }
+        for _ in 0..n {
+            let g = Genes::default().varied(1.5, &mut self.rng);
+            match bug {
+                Some(k) => {
+                    let mut b = Bug::new(k, each, g, &mut self.rng);
+                    b.age = self.rng.range(1.0, 4.0) as f64;
+                    self.bugs.push(b);
+                }
+                None => {
+                    let age = self.rng.range(3.0, 9.0) as f64;
+                    self.krill.push(Krill::new(each, age, g, &mut self.rng));
+                }
+            }
+        }
+        true
+    }
+    /// Take matter out, dead things first. In a tank long gone to dust it has
+    /// to come from the air, whose carbon leaves its oxygen behind.
+    fn give_up(&mut self, want: f64) -> bool {
+        let mut left = want;
+        let air = (self.co2 - 1.0).min((self.nutrients - 0.2) / NUTRIENT_RATIO).max(0.0);
+        let pools = [(&mut self.litter, 0.3), (&mut self.detritus, 0.3), (&mut self.algae, 2.0), (&mut self.weed, 3.0), (&mut self.moss, 3.0), (&mut self.fern, 3.0)];
+        if pools.iter().map(|(p, keep)| (**p - keep).max(0.0)).sum::<f64>() + air < want {
+            return false;
+        }
+        for (p, keep) in pools {
+            let a = left.min((*p - keep).max(0.0));
+            *p -= a;
+            left -= a;
+        }
+        self.co2 -= left;
+        self.o2_air += left;
+        self.nutrients -= left * NUTRIENT_RATIO;
+        true
     }
 
     // ---- readings ----
@@ -791,7 +958,7 @@ impl Sim {
             ramp(self.krill.len() as f64, 0.0, 14.0),
             1.0 - ramp(self.algae, 22.0, 50.0),
             ramp(self.plants(), 4.0, 24.0),
-            1.0 - ramp((self.temp - 21.0).abs(), 5.0, 11.0),
+            1.0 - ramp((self.temp - self.comfort()).abs(), 5.0, 11.0),
             ramp(self.moisture(), 0.2, 0.45) * (1.0 - ramp(self.moisture(), 0.85, 1.0)),
         ];
         let mean = parts.iter().sum::<f64>() / parts.len() as f64;
@@ -831,14 +998,15 @@ impl Sim {
         let mut a = vec![];
         let t = self.temp;
         if self.krill.is_empty() && self.cysts >= 0.06 {
-            a.push("No krill left. Fix the water, then hatch the eggs.");
+            a.push("No krill left. Fix the water, then hatch eggs or buy krill.");
         }
         if self.oxygen() < 0.4 {
             a.push("Krill are gasping. Turn up the pump.");
         }
-        if t > 27.0 {
+        let off = t - self.comfort();
+        if off > 6.0 {
             a.push("Too hot for krill. Lower the heater.");
-        } else if t < 13.0 {
+        } else if off < -8.0 {
             a.push("Too cold. Raise the heater.");
         }
         if self.algae > 30.0 {
@@ -989,7 +1157,7 @@ mod tests {
         for n in 0..text.len() - 1 {
             assert!(Sim::from_text(&text[..n]).is_none(), "accepted {n} bytes");
         }
-        for bad in ["", "hello", &text.replace("pools ", "pools NaN "), &text.replace("pools ", "pools -"), &text.replace("krillarium 3", "krillarium 9")] {
+        for bad in ["", "hello", &text.replace("pools ", "pools NaN "), &text.replace("pools ", "pools -"), &text.replace("krillarium 4", "krillarium 9")] {
             assert!(Sim::from_text(bad).is_none());
         }
     }
@@ -1002,8 +1170,8 @@ mod tests {
         s.litter += s.bug_eggs + s.bugs.iter().map(|b| b.mass).sum::<f64>();
         s.bug_eggs = 0.0;
         s.bugs.clear();
-        let old = s.to_text().replace("krillarium 3", "krillarium 1");
-        let old: Vec<_> = old.lines().map(|l| if l.starts_with("pools") { l.rsplit_once(' ').unwrap().0 } else if l.starts_with("past") { l.rsplitn(3, ' ').last().unwrap() } else { l }).collect();
+        let old = s.to_text().replace("krillarium 4", "krillarium 1");
+        let old: Vec<_> = old.lines().filter(|l| !l.starts_with("strain")).map(|l| if l.starts_with("krill ") { l.rsplitn(5, ' ').last().unwrap() } else if l.starts_with("pools") { l.rsplit_once(' ').unwrap().0 } else if l.starts_with("past") { l.rsplitn(3, ' ').last().unwrap() } else { l }).collect();
         let mut back = Sim::from_text(&old.join("\n")).unwrap();
         assert_eq!(back.krill.len(), s.krill.len());
         assert!(back.history.len() == s.history.len() && back.history.iter().all(|h| h.bugs.is_none()));
@@ -1012,6 +1180,115 @@ mod tests {
         }
         run(&mut back, 8, tend);
         assert!(!back.bugs.is_empty());
+    }
+
+    #[test]
+    fn life_adapts_to_its_tank() {
+        // Hold the pond at one temperature for two years, or starve it of air or light.
+        let hold = |seed, warm: f64, set: fn(&mut Sim)| {
+            let mut s = Sim::new(seed);
+            run(&mut s, 112, |s| {
+                s.ctl.heat = ((21.0 + warm * (s.day / 30.0).min(1.0) - 1.0 - s.drift() - 10.0) / 24.0).clamp(0.0, 1.0);
+                set(s);
+                if s.algae > 28.0 {
+                    s.skim();
+                }
+                if s.krill.len() < 4 {
+                    s.hatch();
+                }
+            });
+            s
+        };
+        let all = |s: &Sim| Kind::ALL.map(|k| s.strain(k).unwrap_or_default());
+        let mean = |tanks: &[Sim], i: usize, get: fn(&Genes) -> f64| tanks.iter().map(|s| get(&all(s)[i])).sum::<f64>() / tanks.len() as f64;
+        let group = |warm, set| (1..6).map(|seed| hold(seed, warm, set)).collect::<Vec<_>>();
+        let (mild, hot, cold) = (group(0.0, |_| ()), group(6.0, |_| ()), group(-3.0, |_| ()));
+        for g in [&mild, &hot, &cold] {
+            for s in g {
+                println!("ADAPT {:.1}C krill {} bugs {} | {}", s.temp, s.krill.len(), s.bugs.len(), all(s).map(|g| format!("{:+.1} {:.2} {:.2} g{:.0}", g.warm, g.tough, g.lean, g.age)).join(" | "));
+            }
+        }
+        for i in 0..6 {
+            let w = |t: &[Sim]| mean(t, i, |g| g.warm);
+            println!("{:?}: {:.1} {:.1} {:.1}", Kind::ALL[i], w(&cold), w(&mild), w(&hot));
+        }
+        // Few insects can live in a hot tank, as litter rots before they find it.
+        for i in [0, 3, 4, 5] {
+            let w = |t: &[Sim]| mean(t, i, |g| g.warm);
+            assert!(w(&hot) > w(&mild) + 1.5, "{:?}", Kind::ALL[i]);
+        }
+        for i in [1, 3, 4, 5] {
+            let w = |t: &[Sim]| mean(t, i, |g| g.warm);
+            assert!(w(&cold) < w(&mild) - 0.5, "{:?}", Kind::ALL[i]);
+        }
+        let dim = group(0.0, |s| (s.ctl.light, s.ctl.mist) = (0.35, 0.2));
+        println!("dim: moss {:.2} {:.2}, mild {:.2} {:.2}", mean(&dim, 4, |g| g.tough), mean(&dim, 4, |g| g.lean), mean(&mild, 4, |g| g.tough), mean(&mild, 4, |g| g.lean));
+        assert!(mean(&dim, 4, |g| g.tough) > mean(&mild, 4, |g| g.tough));
+        assert!(mean(&dim, 4, |g| g.lean) > mean(&mild, 4, |g| g.lean));
+        let stale = group(0.0, |s| (s.ctl.pump, s.ctl.day_len) = (0.02, 0.45));
+        println!("gills: {:.2}, mild {:.2}", mean(&stale, 0, |g| g.tough), mean(&mild, 0, |g| g.tough));
+        for s in &stale {
+            println!("stale: {} krill, oxygen {:.2}, {:?}", s.krill.len(), s.oxygen(), s.strain(Kind::Krill));
+        }
+        // Gills pay off only where the water is thin, and thrift where food is short.
+        let mut s = Sim::new(2);
+        let (gills, thrift) = (Genes { tough: 1.0, ..Default::default() }, Genes { lean: 1.0, ..Default::default() });
+        let better = |s: &Sim, g: &Genes| s.krill_fitness(g) > s.krill_fitness(&Genes::default());
+        assert!(!better(&s, &gills) && !better(&s, &thrift));
+        s.algae = 2.0;
+        assert!(better(&s, &thrift));
+        s.o2_water = 2.5;
+        assert!(better(&s, &gills));
+        // Adapted krill outlast wild ones in the heat.
+        let trial = |genes: Genes| {
+            let mut s = Sim::new(9);
+            s.krill.iter_mut().for_each(|k| k.genes = genes);
+            (0..12).for_each(|_| {
+                s.ctl.heat = 0.74;
+                s.advance(0.5);
+            });
+            s.krill.len()
+        };
+        let (wild, bred) = (trial(Genes::default()), trial(Genes { warm: 6.0, ..Default::default() }));
+        assert!(bred > wild + 5, "{bred} {wild}");
+    }
+
+    #[test]
+    fn bought_animals_keep_the_seal() {
+        // Into a healthy tank, a ruined one, and one that has rotted away.
+        for days in [0.0, 60.0, 900.0] {
+            let mut s = Sim::new(4);
+            if days > 0.0 {
+                (s.ctl.heat, s.ctl.light) = (1.0, 0.0);
+                s.advance(days);
+                s.cysts = 0.0;
+                assert!(s.silent());
+            }
+            let before = s.totals();
+            let had = (s.krill.len(), s.bugs.len());
+            assert!(s.stock(Kind::Krill, 5) && s.stock(Kind::Beetle, 3) && s.stock(Kind::Firefly, 3), "{days}");
+            assert_eq!((s.krill.len(), s.bugs.len()), (had.0 + 5, had.1 + 6));
+            assert!(!s.silent());
+            for (a, b) in before.iter().zip(s.totals()) {
+                assert!((a - b).abs() < 1e-9, "{before:?} {:?}", s.totals());
+            }
+            assert!(s.co2 >= 0.0 && s.nutrients >= 0.0 && s.litter >= 0.0);
+            if days > 0.0 {
+                s.ctl = Controls::default();
+                run(&mut s, 110, |s| {
+                    tend(s);
+                    if s.krill.len() < 5 {
+                        s.stock(Kind::Krill, 5);
+                    }
+                });
+                assert!(s.krill.len() >= 5 && s.plants() > 8.0, "{days}: {} krill, {:.1} plants", s.krill.len(), s.plants());
+            }
+            while s.stock(Kind::Krill, 5) {}
+            while s.stock(Kind::Beetle, 3) {}
+            assert!(s.krill.len() <= MAX_KRILL && s.bugs.len() <= 2 * MAX_BUGS);
+            let text = s.to_text();
+            assert_eq!(Sim::from_text(&text).unwrap().to_text(), text);
+        }
     }
 
     #[test]

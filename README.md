@@ -31,6 +31,23 @@ A healthy tank earns pearls: 8 a day while thriving, 4 while stable and 2 while 
 
 Choose a decoration, then click a spot for it, on land or under water. It snaps to the nearest place with room. Click it again later to move it or remove it for a full refund. Krill swim round the solid ones. Decorations do not change the ecosystem; upgrades do.
 
+The **Animals** page restocks the globe: 5 krill for 10 pearls, or 3 beetles or 3 fireflies for 8. The same weight of dead matter goes out as they come in, so the totals still hold. If the pond falls silent, buying krill can start it again.
+
+### Evolution
+
+Every animal inherits three traits from its parents, with small random changes. Those that suit the tank live longer, breed more and are chosen as mates, so each kind drifts towards the conditions you keep. Nothing is scripted. Plants shift the same way, towards whatever makes them grow faster.
+
+| Trait | Who has it | What it does |
+| --- | --- | --- |
+| Likes | Everyone | Favourite temperature, up to 7C either side of the wild kind's |
+| Gills | Krill | Breathes thinner water |
+| Hardy | Insects | Stands winter and flood better |
+| Thrift | Animals, waterweed | Gets by on less food |
+| Shade | Plants | Grows in dim light |
+| Dry | Moss, ferns | Needs less water |
+
+Every strength but the first costs some speed, so it spreads only where it pays. Strains bred in warmth turn golden and those bred in the cold turn bluish. A card shows what one animal inherited, the shop's Animals page shows each kind's average, and a message tells you when a kind has clearly changed. Changes take a game year or more. A sudden one kills faster than life can adapt, and krill too cold or hungry to breed cannot adapt at all.
+
 ### Shaping the land
 
 Press **Build** for the tools. They are free, and they change how the tank looks, not its ecosystem.
@@ -123,6 +140,7 @@ If a computer cannot keep up, the game lowers the resolution of the picture, but
 | File | Contents |
 | --- | --- |
 | `src/sim.rs` | The ecosystem, with no drawing |
+| `src/genes.rs` | Inherited traits and how they change |
 | `src/shop.rs` | What pearls can buy |
 | `src/decor.rs` | The models for decorations |
 | `src/stats.rs` | What each animal's and plant's card says |

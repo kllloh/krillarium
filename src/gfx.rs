@@ -151,6 +151,8 @@ pub struct Frame {
     pub moss: f32,
     pub flowers: f32,
     pub shrooms: f32,
+    /// How far waterweed and land plants have adapted to warmth, -1 to 1.
+    pub strains: [f32; 2],
     /// Where the sun or moon is, and 1 for sun.
     pub sun: (f32, f32, f32),
     pub ripples: Vec<Vec4>,
@@ -444,7 +446,7 @@ impl Gfx {
             water: vec4(f.level, f.bloom, f.rot, f.wilt),
             season: f.seasons.into(),
             grow: vec4(f.fern, f.weed, f.moss, f.flowers),
-            grow2: vec4(f.weeds_shown, f.shrooms, 0.0, 0.0),
+            grow2: vec4(f.weeds_shown, f.shrooms, f.strains[0], f.strains[1]),
             cam: vec4(cx, cy, zx, zy),
             extra: Vec4::ZERO,
             ripples,

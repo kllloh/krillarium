@@ -1,6 +1,7 @@
 //! What the card says about one animal or plant. Every reading comes from the
 //! same numbers the ecosystem runs on.
 
+use crate::genes::{Genes, Kind};
 use crate::scene::Scene;
 use crate::sim::{ramp, BugKind, Plant, Sim, BUG_LAYS, KRILL_LAYS};
 use macroquad::math::Vec2;
@@ -20,6 +21,7 @@ pub enum Subject {
     Decor(usize),
 }
 
+#[derive(Clone)]
 pub struct Row {
     pub name: &'static str,
     pub value: String,
@@ -122,6 +124,18 @@ impl Body {
     }
 }
 
+/// What it has inherited.
+fn heritage(kind: Kind, g: &Genes) -> Vec<Row> {
+    let [tough, lean] = kind.traits();
+    let likes = kind.best() + g.warm;
+    vec![
+        row("Likes", format!("{likes:.0}C"), (likes - 10.0) / 25.0, true),
+        share(tough, g.tough, 0.0),
+        share(lean, g.lean, 0.0),
+        row("Line", if g.age < 0.5 { "Wild".into() } else { format!("Gen {:.0}", g.age) }, g.age / 25.0, true),
+    ]
+}
+
 /// True if an animal is about to reach the end of a full life.
 pub fn aged(sim: &Sim, s: Subject) -> bool {
     match s {
@@ -149,9 +163,9 @@ pub fn card(sim: &Sim, scene: &Scene, s: Subject) -> Option<Card> {
                 now: sim.day.fract() * 24.0,
             };
             let trouble = match () {
-                _ if sim.krill_harm().0 > 0.05 => Some("Gasping. The pond needs more oxygen."),
-                _ if sim.temp > 27.5 => Some("Too hot. Lower the heater."),
-                _ if sim.temp < 11.5 => Some("Too cold. Raise the heater."),
+                _ if sim.krill_harm(&k.genes).0 > 0.05 => Some("Gasping. The pond needs more oxygen."),
+                _ if sim.temp - k.genes.warm > 27.5 => Some("Too hot. Lower the heater."),
+                _ if sim.temp - k.genes.warm < 11.5 => Some("Too cold. Raise the heater."),
                 _ if body.fed < 0.34 => Some("Starving. It needs more algae to graze."),
                 _ if k.health < 0.6 => Some("Poorly, but on the mend."),
                 _ => None,
@@ -166,7 +180,7 @@ pub fn card(sim: &Sim, scene: &Scene, s: Subject) -> Option<Card> {
                 _ if k.rest > 0.0 => "Full grown, resting between broods.",
                 _ => "Ready to lay eggs.",
             };
-            Card { title: name(id), kind: "Krill", sub: format!("Krill, {}", body.stage("hatchling")), rows: body.rows(), line: trouble.unwrap_or(calm), happy: trouble.is_none() }
+            Card { title: name(id), kind: "Krill", sub: format!("Krill, {}", body.stage("hatchling")), rows: [body.rows(), heritage(Kind::Krill, &k.genes)].concat(), line: trouble.unwrap_or(calm), happy: trouble.is_none() }
         }
         Subject::Bug(id) => {
             let b = sim.bugs.iter().find(|b| b.lifespan == id)?;
@@ -183,7 +197,7 @@ pub fn card(sim: &Sim, scene: &Scene, s: Subject) -> Option<Card> {
                 hours: sim.hours_of(!beetle, id),
                 now: sim.day.fract() * 24.0,
             };
-            let [cold, hot, wet, winter] = sim.bug_harm();
+            let [cold, hot, wet, winter] = sim.bug_harm(&b.genes);
             let trouble = match () {
                 _ if cold > 0.05 => Some("Too cold. Raise the heater."),
                 _ if hot > 0.05 => Some("Too hot. Lower the heater."),
@@ -203,7 +217,7 @@ pub fn card(sim: &Sim, scene: &Scene, s: Subject) -> Option<Card> {
                 _ => "Sipping from the ferns.",
             };
             let kind = if beetle { "Beetle" } else { "Firefly" };
-            Card { title: name(id), kind, sub: format!("{kind}, {}", body.stage("young")), rows: body.rows(), line: trouble.unwrap_or(calm), happy: trouble.is_none() }
+            Card { title: name(id), kind, sub: format!("{kind}, {}", body.stage("young")), rows: [body.rows(), heritage(if beetle { Kind::Beetle } else { Kind::Firefly }, &b.genes)].concat(), line: trouble.unwrap_or(calm), happy: trouble.is_none() }
         }
         Subject::Fern(_) | Subject::Weed(_) | Subject::Moss(_) => {
             let (kind, title, sub, name) = match s {
@@ -221,13 +235,15 @@ pub fn card(sim: &Sim, scene: &Scene, s: Subject) -> Option<Card> {
                 if night { row("Light", "Night".into(), 0.0, true) } else { share("Light", g.light, 0.4) },
                 third,
                 share("Food", g.food, 0.35),
-                row("Growth", format!("{:+.0}%/day", net * 100.0), net / 0.25, net > 0.0 || night),
+                row("Growth", format!("{:+.0}%", net * 100.0), net / 0.25, net > 0.0 || night),
             ];
+            let genes = &sim.plant_genes[kind as usize];
+            let rows = [rows, heritage(Kind::ALL[3 + kind as usize], genes)].concat();
             let trouble = match () {
                 _ if g.water < 0.6 && sim.moisture() < 0.5 => Some("Drying out. Add mist."),
                 _ if g.water < 0.6 => Some("Its roots are drowning. Ease off the mist."),
                 _ if sim.ctl.light > 0.85 && !sim.gear[2] && kind != Plant::Weed => Some("The lamp is scorching it. Dim the light."),
-                _ if g.warm < 0.4 => Some(if sim.temp > 22.0 { "Too hot to grow. Lower the heater." } else { "Too cold to grow. Raise the heater." }),
+                _ if g.warm < 0.4 => Some(if sim.temp > 21.0 + sim.plant_genes[kind as usize].warm { "Too hot to grow. Lower the heater." } else { "Too cold to grow. Raise the heater." }),
                 _ if g.food < 0.35 => Some("Short of nutrients. Add minerals."),
                 _ if sim.lamp() > 0.9 && g.light < 0.4 => {
                     Some(if kind == Plant::Weed && sim.algae > 18.0 { "Shaded by algae. Skim the pond." } else { "It wants more light." })
