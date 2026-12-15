@@ -1,42 +1,143 @@
 mod audio;
 mod canvas;
+mod gfx;
+mod land;
+mod models;
 mod save;
 mod scene;
+mod shaders;
 mod sim;
 mod ui;
 
 use canvas::Canvas;
+use gfx::Gfx;
 use macroquad::prelude as mq;
 use ui::{App, Pointer};
 
-/// The smallest picture that fits everything. Larger windows show it at 2x,
-/// 3x, 4x... and any space left over becomes more picture, not black bars.
+/// The smallest layout that fits everything, in points. Larger windows draw
+/// the same layout with more pixels, and spare room becomes more picture.
 const MIN_W: f32 = 640.0;
 const MIN_H: f32 = 360.0;
 
 fn main() {
+    #[cfg(target_arch = "wasm32")]
+    let size: Option<String> = None;
     #[cfg(not(target_arch = "wasm32"))]
-    if std::env::args().any(|a| a == "--shot") {
-        return shot();
-    }
+    let size = arg("--size");
+    let (w, h) = size.and_then(|s| s.split_once('x').map(|(a, b)| (a.parse().unwrap(), b.parse().unwrap()))).unwrap_or((1280, 720));
     let conf = mq::Conf {
         window_title: "Krillarium".into(),
-        window_width: 1280,
-        window_height: 720,
+        window_width: w,
+        window_height: h,
         high_dpi: true,
+        sample_count: 4,
         ..Default::default()
     };
     macroquad::Window::from_config(conf, run());
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+fn arg(name: &str) -> Option<String> {
+    let args: Vec<String> = std::env::args().collect();
+    args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned()
+}
+
+/// Everything needed to put a frame on the screen.
+struct Screen {
+    gfx: Gfx,
+    font: mq::Font,
+    cv: Canvas,
+    pace: Pace,
+}
+
+/// Lowers the picture's resolution on machines that cannot keep up.
+struct Pace {
+    detail: f32,
+    /// Typical frame time before the last cut, to see whether it helped.
+    before: Option<f32>,
+    recent: Vec<f32>,
+    settled: bool,
+}
+
+impl Pace {
+    fn new() -> Self {
+        Pace { detail: 1.0, before: None, recent: vec![], settled: false }
+    }
+    fn note(&mut self, frame: f32) {
+        // Long gaps are the window being hidden or the machine being busy.
+        if self.settled || frame > 0.4 {
+            return;
+        }
+        self.recent.push(frame);
+        if self.recent.len() < 60 {
+            return;
+        }
+        self.recent.sort_by(f32::total_cmp);
+        let typical = self.recent[30];
+        self.recent.clear();
+        match self.before {
+            // No faster, so the picture was not what held it back.
+            Some(b) if typical > b * 0.88 => {
+                self.detail = (self.detail / 0.75).min(1.0);
+                self.settled = true;
+            }
+            _ if typical < 0.024 || self.detail < 0.45 => self.settled = true,
+            _ => {
+                self.before = Some(typical);
+                self.detail *= 0.75;
+            }
+        }
+    }
+}
+
+impl Screen {
+    fn new() -> Result<Screen, String> {
+        let gfx = Gfx::new(unsafe { mq::get_internal_gl() }.quad_context).map_err(|e| format!("{e}"))?;
+        let mut font = mq::load_ttf_font_from_bytes(include_bytes!("../assets/FiraSans-Bold.ttf")).map_err(|e| format!("{e}"))?;
+        font.set_filter(mq::FilterMode::Linear);
+        Ok(Screen { gfx, font, cv: Canvas::new(MIN_W, MIN_H), pace: Pace::new() })
+    }
+    /// Real pixels per window unit, and per point.
+    fn scale() -> (f32, f32) {
+        let dpi = mq::screen_dpi_scale();
+        (dpi, (mq::screen_width() * dpi / MIN_W).min(mq::screen_height() * dpi / MIN_H).max(0.1))
+    }
+    fn draw(&mut self, app: &mut App, ptr: Pointer) {
+        let (dpi, k) = Self::scale();
+        let (pw, ph) = (mq::screen_width() * dpi, mq::screen_height() * dpi);
+        self.cv.clear(pw / k, ph / k);
+        let frame = app.draw(&mut self.cv, ptr, k);
+        let gl = unsafe { mq::get_internal_gl() };
+        self.gfx.draw(gl.quad_context, &app.scene.land, &frame, (pw, ph), self.pace.detail);
+        self.gfx.shapes(gl.quad_context, (pw, ph), &self.cv.shapes(k));
+        self.cv.write(&self.font, k, dpi);
+    }
+}
+
 async fn run() {
+    let mut screen = match Screen::new() {
+        Ok(s) => s,
+        Err(e) => {
+            macroquad::miniquad::error!("{e}");
+            #[cfg(not(target_arch = "wasm32"))]
+            if arg("--shot").is_some() {
+                panic!("{e}");
+            }
+            loop {
+                mq::clear_background(mq::Color::from_hex(0x10202c));
+                mq::draw_text("Sorry, Krillarium could not start its graphics on this device.", 20.0, 40.0, 24.0, mq::WHITE);
+                mq::next_frame().await;
+            }
+        }
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(path) = arg("--shot") {
+        return shot(screen, &path).await;
+    }
     let mut app = save::load()
         .and_then(|text| App::from_text(&text))
         .unwrap_or_else(|| App::new((macroquad::miniquad::date::now() * 1000.0) as u64));
     let mut since_save = 0.0;
-    let mut cv = Canvas::new(1, 1);
-    let mut rgba = vec![];
-    let mut tex: Option<mq::Texture2D> = None;
     let mut full = false;
     let mut pinch: Option<f32> = None;
     // Sounds are made in the background; the tank is silent until they arrive.
@@ -47,21 +148,11 @@ async fn run() {
         *arriving.lock().unwrap() = loaded;
     });
     loop {
-        let dpi = mq::screen_dpi_scale();
-        let (pw, ph) = (mq::screen_width() * dpi, mq::screen_height() * dpi);
-        let fit = (pw / MIN_W).min(ph / MIN_H);
-        // Whole-number scaling keeps every pixel square; tiny windows shrink to fit.
-        let scale = if fit >= 1.0 { fit.floor() } else { fit.max(0.1) };
-        let (w, h) = ((pw / scale).ceil() as i32, (ph / scale).ceil() as i32);
-        if (cv.w, cv.h) != (w, h) {
-            cv = Canvas::new(w, h);
-            tex = None;
-        }
-
+        let (dpi, scale) = Screen::scale();
         let (mx, my) = mq::mouse_position();
         let ptr = Pointer {
-            x: (mx * dpi / scale) as i32,
-            y: (my * dpi / scale) as i32,
+            x: mx * dpi / scale,
+            y: my * dpi / scale,
             down: mq::is_mouse_button_down(mq::MouseButton::Left),
             pressed: mq::is_mouse_button_pressed(mq::MouseButton::Left),
             wheel: mq::mouse_wheel().1,
@@ -74,7 +165,8 @@ async fn run() {
                 let start = *pinch.get_or_insert(apart);
                 if !(0.75..1.33).contains(&(apart / start)) {
                     let mid = (a.position + b.position) * 0.5 * dpi / scale;
-                    let off = (mid.x - (w - ui::PANEL_W) as f32 / 2.0, mid.y - h as f32 / 2.0);
+                    let size = mq::vec2(mq::screen_width(), mq::screen_height()) * dpi / scale;
+                    let off = (mid.x - (size.x - ui::PANEL_W) / 2.0, mid.y - size.y / 2.0);
                     app.zoom_by(if apart > start { 1 } else { -1 }, off);
                     pinch = Some(apart);
                 }
@@ -112,7 +204,8 @@ async fn run() {
         }
 
         app.update(mq::get_frame_time().min(0.1));
-        app.draw(&mut cv, ptr);
+        screen.draw(&mut app, ptr);
+        screen.pace.note(mq::get_frame_time());
         if let Some(a) = audio.lock().unwrap().as_mut() {
             a.update(app.mix(), mq::get_frame_time().min(0.1));
             for cue in app.cues.drain(..) {
@@ -128,34 +221,17 @@ async fn run() {
             app.changed = false;
             since_save = 0.0;
         }
-        cv.rgba(&mut rgba);
-        let t = tex.get_or_insert_with(|| {
-            let t = mq::Texture2D::from_rgba8(w as u16, h as u16, &rgba);
-            t.set_filter(mq::FilterMode::Nearest);
-            t
-        });
-        t.update_from_bytes(w as u32, h as u32, &rgba);
-        mq::clear_background(mq::BLACK);
-        let size = mq::vec2(w as f32, h as f32) * scale / dpi;
-        mq::draw_texture_ex(t, 0.0, 0.0, mq::WHITE, mq::DrawTextureParams { dest_size: Some(size), ..Default::default() });
         mq::next_frame().await;
     }
 }
 
-/// Render without a window, for checking the look:
+/// Draw one picture and leave, for checking the look:
 /// `krillarium --shot out.png --days 5 --size 1920x1080 --set light=1,pump=0`
 #[cfg(not(target_arch = "wasm32"))]
-fn shot() {
-    let args: Vec<String> = std::env::args().collect();
-    let get = |k: &str| args.iter().position(|a| a == k).and_then(|i| args.get(i + 1)).cloned();
-    let path = get("--shot").expect("--shot needs a file name");
-    let days: f32 = get("--days").map_or(0.2, |d| d.parse().unwrap());
-    let size = get("--size").unwrap_or("1920x1080".into());
-    let (pw, ph) = size.split_once('x').map(|(a, b)| (a.parse::<i32>().unwrap(), b.parse::<i32>().unwrap())).unwrap();
-    let k = ((pw as f32 / MIN_W).min(ph as f32 / MIN_H).floor() as i32).max(1);
-
-    let mut app = App::new(get("--seed").map_or(1, |s| s.parse().unwrap()));
-    for pair in get("--set").unwrap_or_default().split(',').filter_map(|p| p.split_once('=')) {
+async fn shot(mut screen: Screen, path: &str) {
+    let days: f64 = arg("--days").map_or(0.2, |d| d.parse().unwrap());
+    let mut app = App::new(arg("--seed").map_or(1, |s| s.parse().unwrap()));
+    for pair in arg("--set").unwrap_or_default().split(',').filter_map(|p| p.split_once('=')) {
         let v: f64 = pair.1.parse().unwrap();
         let c = &mut app.sim.ctl;
         match pair.0 {
@@ -168,25 +244,54 @@ fn shot() {
             other => panic!("unknown control {other}"),
         }
     }
-    app.sim.advance((days as f64 - 0.2).max(0.0));
+    screen.pace.detail = arg("--detail").map_or(1.0, |d| d.parse().unwrap());
+    app.sim.advance((days - 0.2).max(0.0));
     for _ in 0..360 {
         app.update(1.0 / 60.0);
     }
-    for _ in 1..get("--zoom").map_or(1, |z| z.parse().unwrap()) {
-        app.zoom_by(1, get("--at").and_then(|a| a.split_once(',').map(|(x, y)| (x.parse().unwrap(), y.parse().unwrap()))).unwrap_or((0.0, 0.0)));
+    for _ in 1..arg("--zoom").map_or(1, |z| z.parse().unwrap()) {
+        app.zoom_by(1, arg("--at").and_then(|a| a.split_once(',').map(|(x, y)| (x.parse().unwrap(), y.parse().unwrap()))).unwrap_or((0.0, 0.0)));
         (0..60).for_each(|_| app.update(1.0 / 60.0));
     }
-    let mut cv = Canvas::new((pw + k - 1) / k, (ph + k - 1) / k);
-    app.draw(&mut cv, Pointer { x: -1, y: -1, ..Default::default() });
-    // export_png writes bottom row first, so hand it over upside down.
-    let mut img = mq::Image::gen_image_color(pw as u16, ph as u16, mq::BLACK);
-    for y in 0..ph {
-        for x in 0..pw {
-            let [r, g, b] = canvas::PALETTE[cv.px[(y / k * cv.w + x / k) as usize] as usize];
-            let i = (((ph - 1 - y) * pw + x) * 4) as usize;
-            img.bytes[i..i + 4].copy_from_slice(&[r, g, b, 255]);
-        }
+    match arg("--do").as_deref() {
+        Some("tap") => drop(app.scene.tap(150.0, 200.0, &mut app.sim)),
+        Some("hatch") => app.scene.flourish(scene::Flourish::Hatch, &app.sim),
+        Some("skim") => app.scene.flourish(scene::Flourish::Skim, &app.sim),
+        Some("prune") => app.scene.flourish(scene::Flourish::Prune, &app.sim),
+        _ => (),
     }
-    img.export_png(&path);
-    println!("{path}: day {:.1}, {} krill, {:?}", app.sim.day, app.sim.krill.len(), app.sim.mood());
+    if arg("--do").is_some() {
+        (0..16).for_each(|_| app.update(1.0 / 60.0));
+    }
+    // The window may need a moment to reach its full size.
+    for _ in 0..4 {
+        screen.draw(&mut app, Pointer { x: -1.0, y: -1.0, ..Default::default() });
+        mq::next_frame().await;
+    }
+    screen.draw(&mut app, Pointer { x: -1.0, y: -1.0, ..Default::default() });
+    let gl = unsafe { mq::get_internal_gl() };
+    gl.quad_gl.draw(gl.quad_context, mq::Mat4::orthographic_rh_gl(0.0, mq::screen_width(), mq::screen_height(), 0.0, -1.0, 1.0));
+    let img = mq::get_screen_data();
+    img.export_png(path);
+    println!("{path}: {}x{}, day {:.1}, {} krill, {:?}", img.width, img.height, app.sim.day, app.sim.krill.len(), app.sim.mood());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Pace;
+
+    fn run(cost: impl Fn(f32) -> f32) -> f32 {
+        let mut p = Pace::new();
+        (0..2000).for_each(|_| p.note(cost(p.detail)));
+        p.detail
+    }
+
+    #[test]
+    fn slow_machines_get_a_smaller_picture() {
+        assert_eq!(run(|_| 0.016), 1.0);
+        // A browser that only ever shows 30 frames a second gains nothing.
+        assert_eq!(run(|_| 0.033), 1.0);
+        let slow = run(|d| 0.050 * d * d);
+        assert!((0.4..0.8).contains(&slow), "{slow}");
+    }
 }

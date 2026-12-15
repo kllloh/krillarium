@@ -1,152 +1,135 @@
-//! A palette-indexed pixel canvas with a small bitmap font.
-//! Everything on screen is one of these twelve colours.
+//! Collects the panel's shapes and words, then draws them smoothly at the
+//! screen's own resolution. Positions are in points: the window is always at
+//! least 640 by 360 of them, however many pixels that takes.
 
-pub const INK: u8 = 0;
-pub const NIGHT: u8 = 1;
-pub const DEEP: u8 = 2;
-pub const TEAL: u8 = 3;
-pub const AQUA: u8 = 4;
-pub const FOAM: u8 = 5;
-pub const MOSS: u8 = 6;
-pub const LEAF: u8 = 7;
-pub const SOIL: u8 = 8;
-pub const SAND: u8 = 9;
-pub const ROSE: u8 = 10;
-pub const CORAL: u8 = 11;
+use crate::gfx::Shape;
+use macroquad::prelude as mq;
 
-pub const PALETTE: [[u8; 3]; 12] = [
-    [0x0b, 0x13, 0x1f],
-    [0x14, 0x26, 0x38],
-    [0x17, 0x43, 0x52],
-    [0x22, 0x6f, 0x78],
-    [0x52, 0xad, 0xa6],
-    [0xd2, 0xee, 0xd9],
-    [0x2f, 0x6e, 0x4c],
-    [0x8f, 0xbf, 0x62],
-    [0x43, 0x30, 0x3a],
-    [0xa0, 0x7d, 0x62],
-    [0xb5, 0x45, 0x5c],
-    [0xff, 0x8d, 0x7b],
-];
+pub type Colour = [f32; 4];
+pub const fn rgb(hex: u32) -> Colour {
+    [(hex >> 16 & 255) as f32 / 255.0, (hex >> 8 & 255) as f32 / 255.0, (hex & 255) as f32 / 255.0, 1.0]
+}
+pub const INK: Colour = rgb(0x0c1526);
+pub const CARD: Colour = rgb(0x17394a);
+pub const WELL: Colour = rgb(0x0e2734);
+pub const TEAL: Colour = rgb(0x2b8d93);
+pub const AQUA: Colour = rgb(0x8ad8cf);
+pub const FOAM: Colour = rgb(0xf3fbf3);
+pub const MOSS: Colour = rgb(0x4fb06a);
+pub const LEAF: Colour = rgb(0xa9dc5f);
+pub const SAND: Colour = rgb(0xffcf70);
+pub const CORAL: Colour = rgb(0xff8a74);
+pub const ROSE: Colour = rgb(0xe9647a);
+pub const VIOLET: Colour = rgb(0xb7a2f2);
+pub const SKY: Colour = rgb(0x6fc3f2);
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Align {
+    Left,
+    Mid,
+    Right,
+}
+
+struct Words {
+    text: String,
+    x: f32,
+    y: f32,
+    size: f32,
+    colour: Colour,
+    align: Align,
+    /// Outlined, for reading over the picture.
+    over: bool,
+}
 
 pub struct Canvas {
-    pub w: i32,
-    pub h: i32,
-    pub px: Vec<u8>,
+    pub w: f32,
+    pub h: f32,
+    shapes: Vec<Shape>,
+    words: Vec<Words>,
 }
 
 impl Canvas {
-    pub fn new(w: i32, h: i32) -> Self {
-        Canvas { w, h, px: vec![INK; (w * h) as usize] }
+    pub fn new(w: f32, h: f32) -> Self {
+        Canvas { w, h, shapes: vec![], words: vec![] }
     }
-    #[inline]
-    pub fn set(&mut self, x: i32, y: i32, c: u8) {
-        if x >= 0 && y >= 0 && x < self.w && y < self.h {
-            self.px[(y * self.w + x) as usize] = c;
-        }
+    pub fn clear(&mut self, w: f32, h: f32) {
+        (self.w, self.h) = (w, h);
+        self.shapes.clear();
+        self.words.clear();
     }
-    pub fn rect(&mut self, x: i32, y: i32, w: i32, h: i32, c: u8) {
-        for j in y.max(0)..(y + h).min(self.h) {
-            for i in x.max(0)..(x + w).min(self.w) {
-                self.px[(j * self.w + i) as usize] = c;
-            }
-        }
+
+    /// A rounded box with a border. `sheen` lightens the top and darkens the foot.
+    #[allow(clippy::too_many_arguments)]
+    pub fn card(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, fill: Colour, line: Colour, border: f32, sheen: f32) {
+        self.shapes.push(Shape { rect: [x, y, w, h], fill, line, shape: [r.min(w / 2.0).min(h / 2.0), border, 0.0, sheen] });
     }
-    pub fn frame(&mut self, x: i32, y: i32, w: i32, h: i32, c: u8) {
-        self.rect(x, y, w, 1, c);
-        self.rect(x, y + h - 1, w, 1, c);
-        self.rect(x, y, 1, h, c);
-        self.rect(x + w - 1, y, 1, h, c);
+    /// A round-ended line; a dot if both ends are the same.
+    pub fn line(&mut self, a: (f32, f32), b: (f32, f32), r: f32, c: Colour) {
+        self.shapes.push(Shape { rect: [a.0, a.1, b.0, b.1], fill: c, line: c, shape: [r, 0.0, 1.0, 0.0] });
     }
-    pub fn disc(&mut self, cx: i32, cy: i32, r: i32, c: u8) {
-        for y in -r..=r {
-            for x in -r..=r {
-                if x * x + y * y <= r * r {
-                    self.set(cx + x, cy + y, c);
+    pub fn dot(&mut self, x: f32, y: f32, r: f32, c: Colour) {
+        self.line((x, y), (x, y), r, c);
+    }
+    /// `y` is the top of the capital letters.
+    pub fn text(&mut self, s: &str, x: f32, y: f32, size: f32, colour: Colour, align: Align) {
+        self.words.push(Words { text: s.into(), x, y, size, colour, align, over: false });
+    }
+    pub fn text_over(&mut self, s: &str, x: f32, y: f32, size: f32, colour: Colour) {
+        self.words.push(Words { text: s.into(), x, y, size, colour, align: Align::Left, over: true });
+    }
+
+    /// Shapes in real pixels, ready for the graphics card.
+    pub fn shapes(&self, k: f32) -> Vec<Shape> {
+        self.shapes
+            .iter()
+            .map(|s| Shape { rect: s.rect.map(|v| v * k), shape: [s.shape[0] * k, s.shape[1] * k, s.shape[2], s.shape[3]], ..*s })
+            .collect()
+    }
+    /// Draw the words. `dpi` is how many real pixels make one of the window's.
+    pub fn write(&self, font: &mq::Font, k: f32, dpi: f32) {
+        for t in &self.words {
+            let size = (t.size * k).round().max(4.0) as u16;
+            let wide = if t.align == Align::Left { 0.0 } else { mq::measure_text(&t.text, Some(font), size, 1.0).width };
+            let x = t.x * k - wide * if t.align == Align::Mid { 0.5 } else { 1.0 };
+            let y = t.y * k + size as f32 * 0.70;
+            let put = |dx: f32, dy: f32, c: Colour| {
+                let params = mq::TextParams { font: Some(font), font_size: size, font_scale: 1.0 / dpi, color: mq::Color::new(c[0], c[1], c[2], c[3]), ..Default::default() };
+                mq::draw_text_ex(&t.text, (x + dx).round() / dpi, (y + dy).round() / dpi, params);
+            };
+            if t.over {
+                let r = (t.size * k * 0.09).max(1.0);
+                for i in 0..12 {
+                    let (s, c) = (i as f32 * 0.5236).sin_cos();
+                    put(c * r, s * r + r * 0.35, INK);
                 }
             }
-        }
-    }
-    /// Draws text with an integer scale. Returns the x after the last letter.
-    pub fn text_big(&mut self, s: &str, x: i32, y: i32, c: u8, k: i32) -> i32 {
-        let mut x = x;
-        for ch in s.bytes() {
-            let g = FONT.get((ch as usize).wrapping_sub(32)).unwrap_or(&FONT[31]);
-            for (i, col) in g.iter().enumerate() {
-                for b in 0..8 {
-                    if col >> b & 1 == 1 {
-                        self.rect(x + i as i32 * k, y + b * k, k, k, c);
-                    }
-                }
-            }
-            x += 6 * k;
-        }
-        x
-    }
-    pub fn text(&mut self, s: &str, x: i32, y: i32, c: u8) -> i32 {
-        self.text_big(s, x, y, c, 1)
-    }
-    /// Text with a dark outline, for drawing over the picture.
-    pub fn text_over(&mut self, s: &str, x: i32, y: i32, c: u8, k: i32) {
-        for (dx, dy) in [(-1, 0), (1, 0), (0, -1), (0, 1), (1, 1), (-1, -1), (1, -1), (-1, 1)] {
-            self.text_big(s, x + dx, y + dy, INK, k);
-        }
-        self.text_big(s, x, y, c, k);
-    }
-    pub fn text_right(&mut self, s: &str, right: i32, y: i32, c: u8) {
-        self.text(s, right - s.len() as i32 * 6 + 1, y, c);
-    }
-    pub fn text_mid(&mut self, s: &str, mid: i32, y: i32, c: u8) {
-        self.text(s, mid - s.len() as i32 * 3, y, c);
-    }
-    pub fn rgba(&self, out: &mut Vec<u8>) {
-        out.clear();
-        for &i in &self.px {
-            let [r, g, b] = PALETTE[i as usize];
-            out.extend_from_slice(&[r, g, b, 255]);
+            put(0.0, 0.0, t.colour);
         }
     }
 }
 
-/// Break text into lines no longer than `n` characters.
+/// Break text into lines of at most `n` letters.
 pub fn wrap(s: &str, n: usize) -> Vec<String> {
     let mut out = vec![String::new()];
-    for word in s.split(' ') {
-        let cur = out.last_mut().unwrap();
-        if !cur.is_empty() && cur.len() + 1 + word.len() > n {
+    for word in s.split_whitespace() {
+        let last = out.last_mut().unwrap();
+        if !last.is_empty() && last.len() + 1 + word.len() > n {
             out.push(word.into());
         } else {
-            if !cur.is_empty() {
-                cur.push(' ');
+            if !last.is_empty() {
+                last.push(' ');
             }
-            cur.push_str(word);
+            last.push_str(word);
         }
     }
     out
 }
 
-/// Classic 5x7 letters, one byte per column, lowest bit at the top. ASCII 32-126.
-#[rustfmt::skip]
-const FONT: [[u8; 5]; 95] = [
-    [0,0,0,0,0],[0,0,0x5F,0,0],[0,7,0,7,0],[0x14,0x7F,0x14,0x7F,0x14],[0x24,0x2A,0x7F,0x2A,0x12],
-    [0x23,0x13,8,0x64,0x62],[0x36,0x49,0x56,0x20,0x50],[0,0,7,0,0],[0,0x1C,0x22,0x41,0],[0,0x41,0x22,0x1C,0],
-    [0x2A,0x1C,0x7F,0x1C,0x2A],[8,8,0x3E,8,8],[0,0x80,0x70,0x30,0],[8,8,8,8,8],[0,0,0x60,0x60,0],
-    [0x20,0x10,8,4,2],[0x3E,0x51,0x49,0x45,0x3E],[0,0x42,0x7F,0x40,0],[0x72,0x49,0x49,0x49,0x46],[0x21,0x41,0x49,0x4D,0x33],
-    [0x18,0x14,0x12,0x7F,0x10],[0x27,0x45,0x45,0x45,0x39],[0x3C,0x4A,0x49,0x49,0x31],[0x41,0x21,0x11,9,7],[0x36,0x49,0x49,0x49,0x36],
-    [0x46,0x49,0x49,0x29,0x1E],[0,0,0x14,0,0],[0,0x40,0x34,0,0],[0,8,0x14,0x22,0x41],[0x14,0x14,0x14,0x14,0x14],
-    [0,0x41,0x22,0x14,8],[2,1,0x59,9,6],[0x3E,0x41,0x5D,0x59,0x4E],
-    [0x7C,0x12,0x11,0x12,0x7C],[0x7F,0x49,0x49,0x49,0x36],[0x3E,0x41,0x41,0x41,0x22],[0x7F,0x41,0x41,0x41,0x3E],[0x7F,0x49,0x49,0x49,0x41],
-    [0x7F,9,9,9,1],[0x3E,0x41,0x41,0x51,0x73],[0x7F,8,8,8,0x7F],[0,0x41,0x7F,0x41,0],[0x20,0x40,0x41,0x3F,1],
-    [0x7F,8,0x14,0x22,0x41],[0x7F,0x40,0x40,0x40,0x40],[0x7F,2,0x1C,2,0x7F],[0x7F,4,8,0x10,0x7F],[0x3E,0x41,0x41,0x41,0x3E],
-    [0x7F,9,9,9,6],[0x3E,0x41,0x51,0x21,0x5E],[0x7F,9,0x19,0x29,0x46],[0x26,0x49,0x49,0x49,0x32],[1,1,0x7F,1,1],
-    [0x3F,0x40,0x40,0x40,0x3F],[0x1F,0x20,0x40,0x20,0x1F],[0x3F,0x40,0x38,0x40,0x3F],[0x63,0x14,8,0x14,0x63],[3,4,0x78,4,3],
-    [0x61,0x59,0x49,0x4D,0x43],
-    [0,0x7F,0x41,0x41,0x41],[2,4,8,0x10,0x20],[0,0x41,0x41,0x41,0x7F],[4,2,1,2,4],[0x40,0x40,0x40,0x40,0x40],[0,3,7,8,0],
-    [0x20,0x54,0x54,0x78,0x40],[0x7F,0x28,0x44,0x44,0x38],[0x38,0x44,0x44,0x44,0x28],[0x38,0x44,0x44,0x28,0x7F],[0x38,0x54,0x54,0x54,0x18],
-    [0,8,0x7E,9,2],[0x18,0xA4,0xA4,0x9C,0x78],[0x7F,8,4,4,0x78],[0,0x44,0x7D,0x40,0],[0x20,0x40,0x40,0x3D,0],
-    [0x7F,0x10,0x28,0x44,0],[0,0x41,0x7F,0x40,0],[0x7C,4,0x78,4,0x78],[0x7C,8,4,4,0x78],[0x38,0x44,0x44,0x44,0x38],
-    [0xFC,0x18,0x24,0x24,0x18],[0x18,0x24,0x24,0x18,0xFC],[0x7C,8,4,4,8],[0x48,0x54,0x54,0x54,0x24],[4,4,0x3F,0x44,0x24],
-    [0x3C,0x40,0x40,0x20,0x7C],[0x1C,0x20,0x40,0x20,0x1C],[0x3C,0x40,0x30,0x40,0x3C],[0x44,0x28,0x10,0x28,0x44],[0x4C,0x90,0x90,0x90,0x7C],
-    [0x44,0x64,0x54,0x4C,0x44],
-    [0,8,0x36,0x41,0],[0,0,0x7F,0,0],[0,0x41,0x36,8,0],[2,1,2,4,2],
-];
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn wraps_between_words() {
+        assert_eq!(super::wrap("one two three", 7), ["one two", "three"]);
+        assert_eq!(super::wrap("", 7), [""]);
+    }
+}

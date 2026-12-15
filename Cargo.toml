@@ -2,7 +2,7 @@
 name = "krillarium"
 version = "0.1.0"
 edition = "2021"
-description = "A sealed pixel-art terrarium of tiny krill and plants"
+description = "A sealed cartoon globe of tiny krill, insects and plants"
 
 [dependencies]
 macroquad = { version = "0.4", default-features = false, features = ["audio"] }

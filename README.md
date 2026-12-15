@@ -1,6 +1,6 @@
 # Krillarium
 
-A sealed pixel-art globe of tiny krill, insects and plants. Nothing goes in and nothing comes out. Keep it in balance, or watch it fall silent.
+A sealed cartoon globe of tiny krill, insects and plants. Nothing goes in and nothing comes out. Keep it in balance, or watch it fall silent.
 
 **[Play in your browser](https://kllloh.github.io/krillarium/)**
 
@@ -72,20 +72,28 @@ cargo build --release --target wasm32-unknown-unknown
 cp target/wasm32-unknown-unknown/release/krillarium.wasm docs/
 ```
 
-`docs/gl.js` is the browser loader from [miniquad](https://github.com/not-fl3/miniquad), and `docs/audio.js` comes from [quad-snd](https://github.com/not-fl3/quad-snd).
+`docs/gl.js` is the browser loader from [miniquad](https://github.com/not-fl3/miniquad), and `docs/audio.js` comes from [quad-snd](https://github.com/not-fl3/quad-snd). The lettering is Fira Sans, under the [Open Font License](assets/FiraSans-License.txt).
 
 ## The look
 
-The picture is drawn in software onto a small canvas, 640x360 or a little larger, and scaled up by whole numbers so pixels stay square: 3x at 1920x1080, 4x at 2560x1440. Wider or taller windows show more room instead of black bars. Only twelve colours are ever used; night, water and reflections swap between them.
+Everything is 3D, built from code when the game starts: there are no image or model files. The picture is drawn at your screen's full resolution with smoothed edges, soft cartoon shading, real shadows and inked outlines. Water is tinted by how much of it you are looking through.
+
+Particles follow the ecosystem: bubbles from the air pump and darting krill, splashes, mist, algae, spores, dust in the lamplight, petals, falling leaves, snow and firefly sparks. Tapping, hatching, skimming and pruning each have their own burst.
+
+If a computer cannot keep up, the game lowers the resolution of the picture, but not of the panel, until it can.
 
 | File | Contents |
 | --- | --- |
 | `src/sim.rs` | The ecosystem, with no drawing |
-| `src/scene.rs` | The globe, water, light, weather and creatures |
+| `src/scene.rs` | How creatures move, and every particle |
+| `src/land.rs` | The shape of the land and where plants grow |
+| `src/models.rs` | Builds the 3D models |
+| `src/shaders.rs` | Lighting, water, glass and particle drawings |
+| `src/gfx.rs` | Draws each frame on the graphics card |
 | `src/audio.rs` | The sound generator |
-| `src/canvas.rs` | Palette, pixels and font |
+| `src/canvas.rs` | Panel shapes, colours and lettering |
 | `src/save.rs`, `docs/save.js` | Where the saved tank is kept |
 | `src/ui.rs` | Panel, readings and messages |
 | `src/main.rs` | Window, scaling and input |
 
-`krillarium --shot out.png --days 5 --set light=1,pump=0` renders a picture without opening a window.
+`krillarium --shot out.png --days 5 --set light=1,pump=0` draws one picture, saves it and closes.
