@@ -1,0 +1,678 @@
+//! The ecosystem. No drawing in here, so it can be tested on its own.
+//!
+//! The tank is sealed. Four things only ever move between pools:
+//!   carbon    co2 + everything alive or rotting
+//!   oxygen    o2 (air) + o2 (water) + co2
+//!   nutrients dissolved + locked in stone + NUTRIENT_RATIO * organic matter
+//!   water     pond + soil + vapour
+//! Time is measured in days.
+
+/// Nutrient bound up in each unit of organic carbon.
+pub const NUTRIENT_RATIO: f64 = 0.25;
+/// Oxygen held by the pond at 100% on the gauge.
+pub const O2_WATER_REF: f64 = 10.0;
+const O2_AIR_REF: f64 = 80.0;
+const SOIL_CAP: f64 = 50.0;
+pub const MAX_KRILL: usize = 130;
+/// Biology advances in fixed steps of this many days.
+pub const STEP: f64 = 1.0 / 480.0;
+
+#[derive(Clone)]
+pub struct Rng(u64);
+impl Rng {
+    pub fn new(seed: u64) -> Self {
+        Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1)
+    }
+    pub fn f(&mut self) -> f32 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 >> 40) as f32 / (1u64 << 24) as f32
+    }
+    pub fn range(&mut self, a: f32, b: f32) -> f32 {
+        a + (b - a) * self.f()
+    }
+}
+
+/// Every control is a slider from 0 to 1.
+#[derive(Clone, Copy)]
+pub struct Controls {
+    pub light: f64,
+    pub day_len: f64,
+    pub heat: f64,
+    pub pump: f64,
+    pub mist: f64,
+    pub minerals: f64,
+}
+impl Default for Controls {
+    fn default() -> Self {
+        Controls { light: 0.6, day_len: 14.0 / 24.0, heat: 0.42, pump: 0.45, mist: 0.5, minerals: 0.4 }
+    }
+}
+impl Controls {
+    pub fn hours(&self) -> f64 {
+        self.day_len * 24.0
+    }
+    pub fn thermostat(&self) -> f64 {
+        10.0 + self.heat * 24.0
+    }
+}
+
+#[derive(Clone)]
+pub struct Krill {
+    pub mass: f64,
+    pub peak: f64,
+    pub age: f64,
+    pub lifespan: f64,
+    pub health: f64,
+    pub rest: f64,
+    // Movement belongs to the scene; it has no effect on the biology.
+    pub pos: [f32; 3],
+    pub vel: [f32; 3],
+    pub phase: f32,
+    pub placed: bool,
+}
+impl Krill {
+    fn new(mass: f64, age: f64, rng: &mut Rng) -> Self {
+        Krill {
+            mass,
+            peak: mass,
+            age,
+            lifespan: rng.range(26.0, 72.0) as f64,
+            health: 1.0,
+            rest: rng.range(1.0, 4.0) as f64,
+            pos: [0.0; 3],
+            vel: [0.0; 3],
+            phase: rng.f() * 6.28,
+            placed: false,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Mood {
+    Thriving,
+    Stable,
+    Strained,
+    Failing,
+    Silent,
+}
+
+pub struct Sample {
+    pub krill: f32,
+    pub algae: f32,
+    pub plants: f32,
+}
+
+pub struct Sim {
+    pub day: f64,
+    pub ctl: Controls,
+    pub co2: f64,
+    pub o2_air: f64,
+    pub o2_water: f64,
+    pub nutrients: f64,
+    pub stone: f64,
+    pub algae: f64,
+    pub weed: f64,
+    pub moss: f64,
+    pub fern: f64,
+    pub detritus: f64,
+    pub litter: f64,
+    pub cysts: f64,
+    pub krill: Vec<Krill>,
+    pub pond: f64,
+    pub soil: f64,
+    pub vapour: f64,
+    pub temp: f64,
+    pub light_now: f64,
+    /// Where krill died since the scene last looked, for the sinking husks.
+    pub deaths: Vec<[f32; 3]>,
+    pub history: Vec<Sample>,
+    next_sample: f64,
+    backlog: f64,
+    rng: Rng,
+}
+
+/// Bell-shaped temperature response.
+fn warmth(t: f64, best: f64, width: f64) -> f64 {
+    (-((t - best) / width).powi(2)).exp()
+}
+/// Saturating response: 0 at nothing, 0.5 at `half`.
+fn sat(x: f64, half: f64) -> f64 {
+    x.max(0.0) / (x.max(0.0) + half)
+}
+fn ramp(x: f64, zero: f64, one: f64) -> f64 {
+    ((x - zero) / (one - zero)).clamp(0.0, 1.0)
+}
+
+impl Sim {
+    pub fn new(seed: u64) -> Self {
+        let mut rng = Rng::new(seed);
+        let krill = (0..18)
+            .map(|_| {
+                let (m, a) = (rng.range(0.15, 0.45) as f64, rng.range(2.0, 18.0) as f64);
+                Krill::new(m, a, &mut rng)
+            })
+            .collect();
+        let mut s = Sim {
+            day: 0.3,
+            ctl: Controls::default(),
+            co2: 45.0,
+            o2_air: O2_AIR_REF,
+            o2_water: 9.0,
+            nutrients: 5.0,
+            stone: 14.0,
+            algae: 11.0,
+            weed: 13.0,
+            moss: 9.0,
+            fern: 10.0,
+            detritus: 3.0,
+            litter: 3.0,
+            cysts: 0.6,
+            krill,
+            pond: 80.0,
+            soil: 31.0,
+            vapour: 5.0,
+            temp: 21.0,
+            light_now: 0.0,
+            deaths: vec![],
+            history: vec![],
+            next_sample: 0.0,
+            backlog: 0.0,
+            rng,
+        };
+        s.sample();
+        s
+    }
+
+    /// Advance by any amount of time, in fixed steps.
+    pub fn advance(&mut self, days: f64) {
+        self.backlog += days;
+        while self.backlog >= STEP {
+            self.backlog -= STEP;
+            self.step(STEP);
+        }
+    }
+
+    pub fn lamp(&self) -> f64 {
+        let h = self.ctl.hours();
+        if h < 0.5 {
+            return 0.0;
+        }
+        if h > 23.5 {
+            return 1.0;
+        }
+        let from_noon = (self.day.fract() * 24.0 - 12.0).abs();
+        ((h / 2.0 - from_noon) / 1.2 + 0.5).clamp(0.0, 1.0)
+    }
+
+    /// Room temperature drifts with the seasons, which is why a tank that was
+    /// fine last month may need its thermostat moved.
+    pub fn season(&self) -> f64 {
+        5.0 * (self.day / 12.0).min(1.0) * (self.day * std::f64::consts::TAU / 48.0).sin()
+    }
+
+    fn photosynthesis(&mut self, want: f64) -> f64 {
+        let a = want.min(self.co2 * 0.5).min(self.nutrients * 0.5 / NUTRIENT_RATIO).max(0.0);
+        self.co2 -= a;
+        self.nutrients -= a * NUTRIENT_RATIO;
+        a
+    }
+    /// Burn organic carbon with oxygen. Returns what could actually be burned.
+    fn respire(&mut self, want: f64, in_water: bool) -> f64 {
+        let o2 = if in_water { &mut self.o2_water } else { &mut self.o2_air };
+        let a = want.min(*o2 * 0.5).max(0.0);
+        *o2 -= a;
+        self.co2 += a;
+        self.nutrients += a * NUTRIENT_RATIO;
+        a
+    }
+
+    fn step(&mut self, dt: f64) {
+        self.day += dt;
+        let c = self.ctl;
+        self.light_now = c.light * self.lamp();
+        let light = self.light_now;
+        let target = c.thermostat() + self.season() + light * 3.0;
+        self.temp += (target - self.temp) * (dt * 6.0).min(1.0);
+        let t = self.temp;
+        let pace = 2f64.powf((t - 20.0) / 10.0);
+
+        // Minerals leach out of the stone and slowly settle back.
+        let leach = 0.10 * c.minerals * self.stone * dt;
+        let settle = 0.12 * (1.0 - c.minerals) * self.nutrients * dt;
+        self.stone += settle - leach;
+        self.nutrients += leach - settle;
+
+        // Water cycle.
+        let evap = (0.05 * self.pond * pace * dt).min(self.pond * 0.5);
+        let condense = 0.8 * self.vapour * dt;
+        let mist = c.mist * 18.0 * (self.pond / 80.0) * dt;
+        let wet = self.moisture();
+        let drain = (0.30 * self.soil + 60.0 * (wet - 0.85).max(0.0)) * dt;
+        let drink = 0.004 * (self.moss + self.fern) * self.soil * light * dt;
+        self.pond += drain + condense * 0.7 - evap - mist;
+        self.soil += mist + condense * 0.3 - drain - drink;
+        self.vapour += evap + drink - condense;
+
+        // The pump moves oxygen between air and pond. Warm water holds less.
+        let holds = O2_WATER_REF * (1.0 - 0.018 * (t - 20.0)) * self.o2_air / O2_AIR_REF;
+        let exchange = (holds - self.o2_water) * ((0.6 + 9.0 * c.pump) * dt).min(1.0);
+        self.o2_water += exchange;
+        self.o2_air -= exchange;
+
+        let food = sat(self.nutrients, 1.6) * sat(self.co2, 9.0);
+        let breath = ramp(self.oxygen(), 0.02, 0.3);
+
+        // Algae: fast, light-hungry, shades everything below it.
+        let under = light * (-0.022 * self.algae).exp();
+        let g = self.photosynthesis(2.1 * self.algae * warmth(t, 26.0, 11.0) * sat(under, 0.45) * food * dt);
+        self.o2_water += g;
+        self.algae += g;
+        let r = self.respire(0.12 * self.algae * pace * breath * dt, true);
+        self.algae -= r;
+        let d = (0.05 + 0.009 * self.algae + 0.5 * (1.0 - breath)) * self.algae * dt;
+        self.algae -= d;
+        self.detritus += d;
+        // Wind-blown spores: a trace always survives on the glass.
+        if self.algae < 0.3 && self.detritus > 0.1 {
+            self.algae += 0.05 * dt;
+            self.detritus -= 0.05 * dt;
+        }
+
+        // Waterweed: slow and steady, the pond's oxygen reserve.
+        let g = self.photosynthesis(
+            0.62 * self.weed * warmth(t, 21.0, 9.0) * sat(under, 0.22) * food * (1.0 - self.weed / 60.0).max(0.0) * dt,
+        );
+        self.o2_water += g;
+        self.weed += g;
+        let r = self.respire(0.07 * self.weed * pace * breath * dt, true);
+        self.weed -= r;
+        let d = (0.035 + 0.3 * ramp(t, 29.0, 35.0) + 0.1 * (1.0 - breath)) * self.weed * dt;
+        self.weed -= d;
+        self.detritus += d;
+
+        // Land plants: moss likes it wet and mild, ferns like it just damp.
+        let scorch = ramp(light, 0.8, 1.0);
+        let moss_ok = ramp(wet, 0.25, 0.55);
+        let fern_ok = ramp(wet, 0.15, 0.4) * (1.0 - ramp(wet, 0.8, 0.98));
+        let g = self.photosynthesis(
+            0.55 * self.moss * warmth(t, 19.0, 9.0) * sat(light, 0.2) * food * moss_ok * (1.0 - self.moss / 40.0).max(0.0) * dt,
+        );
+        self.o2_air += g;
+        self.moss += g;
+        let r = self.respire(0.07 * self.moss * pace * dt, false);
+        self.moss -= r;
+        let d = (0.035 + 0.22 * (1.0 - moss_ok) + 0.2 * scorch) * self.moss * dt;
+        self.moss -= d;
+        self.litter += d;
+        let g = self.photosynthesis(
+            0.55 * self.fern * warmth(t, 23.0, 9.0) * sat(light, 0.28) * food * fern_ok * (1.0 - self.fern / 45.0).max(0.0) * dt,
+        );
+        self.o2_air += g;
+        self.fern += g;
+        let r = self.respire(0.07 * self.fern * pace * dt, false);
+        self.fern -= r;
+        let d = (0.03 + 0.22 * (1.0 - fern_ok) + 0.1 * scorch) * self.fern * dt;
+        self.fern -= d;
+        self.litter += d;
+
+        // Spores and root stubs: plants that die back can return from litter.
+        for p in [&mut self.weed, &mut self.moss, &mut self.fern] {
+            if *p < 1.0 && self.litter > 0.1 {
+                *p += 0.08 * dt;
+                self.litter -= 0.08 * dt;
+            }
+        }
+
+        // Rot feeds nutrients back, at the price of oxygen.
+        let r = self.respire(0.40 * self.detritus * pace * breath * dt, true);
+        self.detritus -= r;
+        let r = self.respire(0.30 * self.litter * pace * (0.2 + wet) * dt, false);
+        self.litter -= r;
+
+        self.step_krill(dt, pace);
+
+        if self.day >= self.next_sample {
+            self.sample();
+        }
+    }
+
+    fn step_krill(&mut self, dt: f64, pace: f64) {
+        let t = self.temp;
+        let gasp = 1.0 - ramp(self.oxygen(), 0.12, 0.4);
+        let heat = ramp(t, 27.0, 33.0) + ramp(-t, -12.0, -7.0);
+        let mut babies = vec![];
+        let mut all = std::mem::take(&mut self.krill);
+        let count = all.len();
+        all.retain_mut(|k| {
+            k.age += dt;
+            k.rest -= dt;
+            let appetite = k.mass * warmth(t, 21.0, 10.0) * (1.0 - 0.8 * gasp) * (1.0 - k.mass / 0.75).max(0.0) * dt;
+            let graze = (1.1 * appetite * sat(self.algae * self.algae, 36.0)).min(self.algae * 0.5);
+            let scraps = (0.35 * appetite * sat(self.detritus, 6.0)).min(self.detritus * 0.5);
+            self.algae -= graze;
+            self.detritus -= scraps;
+            k.mass += 0.6 * (graze + scraps);
+            self.detritus += 0.4 * (graze + scraps);
+            k.mass -= self.respire(0.085 * k.mass * pace * dt, true);
+            k.peak = k.peak.max(k.mass);
+
+            let hungry = ramp(-k.mass / k.peak, -0.6, -0.4);
+            let harm = 1.1 * gasp + 0.8 * heat + 0.3 * hungry;
+            k.health = (k.health + (if harm < 0.05 { 0.35 } else { -harm }) * dt).min(1.0);
+
+            if k.mass > 0.42 && k.rest <= 0.0 && k.health > 0.7 && count + babies.len() < MAX_KRILL {
+                k.rest = self.rng.range(5.0, 10.0) as f64;
+                k.mass -= 0.2;
+                k.peak = k.mass; // brooding is not starvation
+                let mut cyst = 0.04;
+                if self.cysts > 1.5 {
+                    cyst = 0.0;
+                    self.detritus += 0.04;
+                }
+                self.cysts += cyst;
+                for _ in 0..2 {
+                    let mut b = Krill::new(0.08, 0.0, &mut self.rng);
+                    b.pos = k.pos;
+                    b.vel = k.vel;
+                    b.placed = k.placed;
+                    babies.push(b);
+                }
+            }
+            let alive = k.health > 0.0 && k.age < k.lifespan;
+            if !alive {
+                self.detritus += k.mass;
+                if k.placed && self.deaths.len() < 60 {
+                    self.deaths.push(k.pos);
+                }
+            }
+            alive
+        });
+        all.append(&mut babies);
+        self.krill = all;
+    }
+
+    fn sample(&mut self) {
+        self.next_sample = self.day + 0.25;
+        self.history.push(Sample {
+            krill: self.krill.len() as f32,
+            algae: self.algae as f32,
+            plants: self.plants() as f32,
+        });
+        if self.history.len() > 400 {
+            self.history.remove(0);
+        }
+    }
+
+    // ---- hands-on actions: all of them keep the seal intact ----
+
+    /// Scoop algae off the water and bury it. It rots on land, not in the pond.
+    pub fn skim(&mut self) -> bool {
+        if self.algae < 2.0 {
+            return false;
+        }
+        let a = self.algae * 0.35;
+        self.algae -= a;
+        self.litter += a;
+        true
+    }
+    /// Cut plants back; the clippings become litter and free up nutrients.
+    pub fn prune(&mut self) -> bool {
+        if self.plants() < 6.0 {
+            return false;
+        }
+        for p in [&mut self.weed, &mut self.moss, &mut self.fern] {
+            let a = *p * 0.25;
+            *p -= a;
+            self.litter += a;
+        }
+        true
+    }
+    /// Wake dormant eggs resting in the sand.
+    pub fn hatch(&mut self) -> usize {
+        let mut n = 0;
+        while n < 8 && self.cysts >= 0.06 && self.krill.len() < MAX_KRILL {
+            self.cysts -= 0.06;
+            let k = Krill::new(0.06, 0.0, &mut self.rng);
+            self.krill.push(k);
+            n += 1;
+        }
+        n
+    }
+
+    // ---- readings ----
+
+    pub fn plants(&self) -> f64 {
+        self.weed + self.moss + self.fern
+    }
+    pub fn moisture(&self) -> f64 {
+        self.soil / SOIL_CAP
+    }
+    /// Pond oxygen, 1.0 = full.
+    pub fn oxygen(&self) -> f64 {
+        self.o2_water / O2_WATER_REF
+    }
+    #[cfg(test)]
+    fn organic(&self) -> f64 {
+        self.algae + self.plants() + self.detritus + self.litter + self.cysts
+            + self.krill.iter().map(|k| k.mass).sum::<f64>()
+    }
+    /// The four conserved totals: carbon, oxygen, nutrients, water.
+    #[cfg(test)]
+    pub fn totals(&self) -> [f64; 4] {
+        [
+            self.co2 + self.organic(),
+            self.co2 + self.o2_air + self.o2_water,
+            self.nutrients + self.stone + NUTRIENT_RATIO * self.organic(),
+            self.pond + self.soil + self.vapour,
+        ]
+    }
+
+    pub fn balance(&self) -> f64 {
+        let parts = [
+            ramp(self.oxygen(), 0.2, 0.65),
+            ramp(self.krill.len() as f64, 0.0, 14.0),
+            1.0 - ramp(self.algae, 22.0, 50.0),
+            ramp(self.plants(), 4.0, 24.0),
+            1.0 - ramp((self.temp - 21.0).abs(), 5.0, 11.0),
+            ramp(self.moisture(), 0.2, 0.45) * (1.0 - ramp(self.moisture(), 0.85, 1.0)),
+        ];
+        let mean = parts.iter().sum::<f64>() / parts.len() as f64;
+        let worst = parts.iter().cloned().fold(1.0, f64::min);
+        0.5 * mean + 0.5 * worst
+    }
+    pub fn silent(&self) -> bool {
+        self.krill.is_empty() && self.cysts < 0.06
+    }
+    pub fn mood(&self) -> Mood {
+        if self.silent() {
+            return Mood::Silent;
+        }
+        if self.krill.is_empty() {
+            return Mood::Failing;
+        }
+        match self.balance() {
+            b if b > 0.8 => Mood::Thriving,
+            b if b > 0.55 => Mood::Stable,
+            b if b > 0.3 => Mood::Strained,
+            _ => Mood::Failing,
+        }
+    }
+
+    /// What is going wrong and what to do about it, worst first.
+    pub fn advice(&self) -> Vec<&'static str> {
+        let mut a = vec![];
+        let t = self.temp;
+        if self.krill.is_empty() && self.cysts >= 0.06 {
+            a.push("No krill left. Fix the water, then hatch the eggs.");
+        }
+        if self.oxygen() < 0.4 {
+            a.push("Krill are gasping. Turn up the pump.");
+        }
+        if t > 27.0 {
+            a.push("Too hot for krill. Lower the heater.");
+        } else if t < 13.0 {
+            a.push("Too cold. Raise the heater.");
+        }
+        if self.algae > 30.0 {
+            a.push("Algae bloom. Skim it, then dim the light.");
+        } else if self.algae < 0.8 && !self.krill.is_empty() {
+            a.push("Little algae to eat. More light or minerals.");
+        }
+        if self.moisture() < 0.3 {
+            a.push("Soil is drying out. Add mist.");
+        } else if self.moisture() > 0.85 {
+            a.push("Soil is waterlogged. Ease off the mist.");
+        }
+        if self.ctl.light > 0.8 {
+            a.push("Strong light is scorching the plants.");
+        }
+        if self.nutrients < 0.5 {
+            a.push("Nutrients are low. Add minerals or prune.");
+        }
+        if self.plants() < 12.0 {
+            a.push("Plants are thinning. Check light and mist.");
+        }
+        a
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn run(s: &mut Sim, days: usize, mut each_day: impl FnMut(&mut Sim)) {
+        for _ in 0..days {
+            each_day(s);
+            s.advance(1.0);
+        }
+    }
+    /// A simple keeper: follows the advice once a day.
+    fn tend(s: &mut Sim) {
+        let want = 20.0 - s.season();
+        s.ctl.heat = ((want - 10.0) / 24.0).clamp(0.0, 1.0);
+        if s.algae > 28.0 {
+            s.skim();
+        }
+        if s.krill.len() < 4 && s.oxygen() > 0.6 {
+            s.hatch();
+        }
+    }
+
+    #[test]
+    fn nothing_enters_or_leaves() {
+        for harsh in [false, true] {
+            let mut s = Sim::new(3);
+            if harsh {
+                s.ctl = Controls { light: 1.0, day_len: 1.0, heat: 1.0, pump: 0.0, mist: 1.0, minerals: 1.0 };
+            }
+            let before = s.totals();
+            run(&mut s, 120, |s| {
+                s.skim();
+                s.hatch();
+                if s.day as i32 % 9 == 0 {
+                    s.prune();
+                }
+            });
+            for (a, b) in before.iter().zip(s.totals()) {
+                assert!((a - b).abs() < 1e-6, "{before:?} {:?}", s.totals());
+            }
+            for p in [s.co2, s.o2_air, s.o2_water, s.nutrients, s.stone, s.algae, s.weed, s.moss, s.fern, s.detritus, s.litter, s.pond, s.soil, s.vapour] {
+                assert!(p >= 0.0 && p.is_finite(), "negative pool");
+            }
+        }
+    }
+
+    #[test]
+    fn untouched_tank_is_forgiving_at_first() {
+        for seed in 1..8 {
+            let mut s = Sim::new(seed);
+            run(&mut s, 20, |_| ());
+            assert!(s.krill.len() >= 8, "seed {seed}: {} krill", s.krill.len());
+        }
+    }
+
+    #[test]
+    fn a_tended_tank_lasts() {
+        for seed in 1..8 {
+            let mut s = Sim::new(seed);
+            run(&mut s, 300, tend);
+            assert!(!s.silent() && s.krill.len() >= 5, "seed {seed}: {} krill", s.krill.len());
+            assert!(s.weed > 2.0 && s.moss > 2.0 && s.fern > 2.0, "{} {} {}", s.weed, s.moss, s.fern);
+        }
+    }
+
+    #[test]
+    fn abuse_collapses_it() {
+        type Tweak = fn(&mut Controls);
+        let cases: [(&str, Tweak); 3] = [
+            ("dark", |c| c.light = 0.0),
+            ("boiled", |c| c.heat = 1.0),
+            ("bloom, no pump", |c| {
+                c.light = 1.0;
+                c.day_len = 0.6;
+                c.minerals = 1.0;
+                c.pump = 0.0;
+                c.heat = 0.75;
+            }),
+        ];
+        for (name, tweak) in cases {
+            let mut s = Sim::new(5);
+            tweak(&mut s.ctl);
+            let mut low = usize::MAX;
+            run(&mut s, 60, |s| low = low.min(s.krill.len()));
+            assert!(low <= 2, "{name}: never dropped below {low}");
+        }
+    }
+
+    #[test]
+    fn eggs_allow_a_comeback() {
+        let mut s = Sim::new(5);
+        s.ctl.heat = 1.0;
+        run(&mut s, 25, |_| ());
+        assert!(s.krill.is_empty() && !s.silent());
+        s.ctl = Controls::default();
+        run(&mut s, 5, tend);
+        s.hatch();
+        run(&mut s, 60, tend);
+        assert!(s.krill.len() >= 5, "{}", s.krill.len());
+    }
+
+    #[test]
+    fn plants_grow_back_after_dying_out() {
+        let mut s = Sim::new(4);
+        s.ctl.light = 0.0;
+        run(&mut s, 80, |_| ());
+        assert!(s.plants() < 6.0, "{}", s.plants());
+        s.ctl = Controls::default();
+        run(&mut s, 150, tend);
+        assert!(s.plants() > 20.0, "{}", s.plants());
+    }
+
+    /// `cargo test trace -- --ignored --nocapture` prints a run for tuning.
+    #[test]
+    #[ignore]
+    fn trace() {
+        for tended in [false, true] {
+            let mut s = Sim::new(2);
+            println!("day krill algae weed moss fern detr litt o2 o2min co2 nutr stone temp wet pond");
+            for d in 0..300 {
+                if tended {
+                    tend(&mut s);
+                }
+                let mut o = 9.0f64;
+                for _ in 0..24 {
+                    s.advance(1.0 / 24.0);
+                    o = o.min(s.oxygen());
+                }
+                if d % 12 == 0 {
+                    println!(
+                        "{d:3} {:3} {:5.1} {:5.1} {:5.1} {:5.1} {:5.1} {:5.1} {:.2} {:.2} {:5.1} {:5.2} {:5.1} {:4.1} {:.2} {:5.1} {:?}",
+                        s.krill.len(), s.algae, s.weed, s.moss, s.fern, s.detritus, s.litter, s.oxygen(), o, s.co2, s.nutrients, s.stone, s.temp, s.moisture(), s.pond, s.mood()
+                    );
+                }
+            }
+        }
+    }
+}
