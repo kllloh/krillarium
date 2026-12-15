@@ -66,7 +66,9 @@ Tap bare glass or open water to startle whatever is near. Hover over any control
 | Input | What it does |
 | --- | --- |
 | Mouse wheel, pinch, `+` `-` | Zoom from 100% to 600% |
-| Drag, arrow keys | Look around when zoomed in |
+| Drag, left and right arrows | Turn the globe |
+| `Q` `E`, the two curved arrows | Turn the globe at any zoom |
+| Drag, arrow keys when zoomed in | Look around |
 | `0` | See the whole globe |
 | `Space`, `1` `2` `3` | Pause and speed |
 | `Esc` | Close a card |

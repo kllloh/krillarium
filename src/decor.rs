@@ -199,8 +199,8 @@ impl Mesh {
             if y < h + r * 0.44 { SAND } else if (u * 10.0).fract() < 0.5 { roof } else { roof * 0.88 }
         });
         self.ball(vec3(0.0, top, 0.0), Vec3::splat(r * 0.16), 8, Part { finish: SMOOTH, ..BODY }, rgb(0xffc94d));
-        // Windows that face the viewer.
-        for a in [-0.5f32, 0.55] {
+        // Windows on every side.
+        for a in [-0.5f32, 0.55, 1.6, 2.65, 3.7, 4.75] {
             let d = vec3(a.sin(), 0.0, a.cos());
             self.ball(d * r * 0.95 + Vec3::Y * h * 0.62, vec3(r * 0.22, r * 0.36, r * 0.22), 10, Part { finish: WINDOW, ..BODY }, rgb(0x3b4a66));
         }

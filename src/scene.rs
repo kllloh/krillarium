@@ -3,7 +3,7 @@
 //!
 //! Creatures live in creature space and particles in globe space; see `land`.
 
-use crate::gfx::{Creature, Frame, Look, Spark, RIGHT, UP, VIEW};
+use crate::gfx::{Creature, Eye, Frame, Look, Spark, RIGHT as AHEAD};
 use crate::land::{noise, smooth, to_globe, Land, C, CZ, R, RZ, SPAN};
 use crate::shop::{Item, Trinket};
 use crate::sim::{Bug, BugKind, Krill, Rng, Sim};
@@ -70,6 +70,8 @@ pub enum Flourish {
 }
 
 pub struct Scene {
+    /// Which side the globe is seen from.
+    pub eye: Eye,
     pub land: Land,
     motes: Vec<Mote>,
     ripples: Vec<(Vec2, f32, f32)>,
@@ -104,9 +106,10 @@ impl Scene {
             land: Land::new(seed),
             motes: vec![],
             ripples: vec![],
-            beads: (0..70).map(|_| Bead { around: rng.f(), fall: rng.f(), size: rng.f() }).collect(),
+            beads: (0..140).map(|_| Bead { around: rng.f(), fall: rng.f(), size: rng.f() }).collect(),
             facing: vec![],
             time: 0.0,
+            eye: Eye::at(0.0),
             glow: 0.6,
             grown: [0.0; 6],
             rng,
@@ -137,10 +140,10 @@ impl Scene {
         if back <= 0.0 {
             return None;
         }
-        let mut p = RIGHT * q.x + UP * q.y + VIEW * back.sqrt() * 0.99;
+        let mut p = self.eye.right * q.x + self.eye.up * q.y + self.eye.view * back.sqrt() * 0.99;
         let dry = p.y > level;
         for _ in 0..220 {
-            let next = p - VIEW * 0.01;
+            let next = p - self.eye.view * 0.01;
             if next.length() > 1.0 || next.y < self.floor(next) {
                 break;
             }
@@ -177,7 +180,7 @@ impl Scene {
     fn body(&self, s: Subject, sim: &Sim) -> Option<(Vec3, Vec3, f32)> {
         let l = &self.land;
         let root = |q: Vec2| vec3(q.x, l.base(q), q.y);
-        let facing = |id: f64| self.facing.iter().find(|f| f.0 == id).map_or(RIGHT, |f| f.1);
+        let facing = |id: f64| self.facing.iter().find(|f| f.0 == id).map_or(AHEAD, |f| f.1);
         let grown = self.stature(s);
         let spot = match s {
             Subject::Fern(i) => Some(l.ferns[i].0),
@@ -229,8 +232,8 @@ impl Scene {
         self.body(s, sim).map(|(a, b, r)| ((a + b) * 0.5, a.distance(b) * 0.5 + r + 0.012))
     }
     /// A place in the globe, in picture pixels.
-    pub fn picture(p: Vec3) -> Vec2 {
-        vec2(MID_X + p.dot(RIGHT) * RS, MID_Y - p.dot(UP) * RS)
+    pub fn picture(&self, p: Vec3) -> Vec2 {
+        vec2(MID_X + p.dot(self.eye.right) * RS, MID_Y - p.dot(self.eye.up) * RS)
     }
 
     /// The living thing at a picture point. Animals win over what they are on.
@@ -238,7 +241,7 @@ impl Scene {
         let at = vec2(px, py);
         // Is there a stone or a bank between it and the viewer?
         let hidden = |p: Vec3| {
-            (1..20).map(|i| p + VIEW * (0.03 + i as f32 * 0.03)).take_while(|q| q.length() < 1.0).any(|q| self.floor(q) > q.y + 0.01)
+            (1..20).map(|i| p + self.eye.view * (0.03 + i as f32 * 0.03)).take_while(|q| q.length() < 1.0).any(|q| self.floor(q) > q.y + 0.01)
         };
         let l = &self.land;
         let animals = sim.krill.iter().map(|k| Subject::Krill(k.lifespan)).chain(sim.bugs.iter().map(|b| Subject::Bug(b.lifespan)));
@@ -252,7 +255,7 @@ impl Scene {
                 .into_iter()
                 .filter_map(|s| {
                     let (a, b, r) = self.body(s, sim)?;
-                    let (u, v) = (Self::picture(a), Self::picture(b));
+                    let (u, v) = (self.picture(a), self.picture(b));
                     let along = v - u;
                     let t = ((at - u).dot(along) / along.length_squared().max(1e-6)).clamp(0.0, 1.0);
                     let d = at.distance(u + along * t) / (r * RS).max(least / zoom);
@@ -276,9 +279,9 @@ impl Scene {
         if back <= 0.0 {
             return None;
         }
-        let mut p = RIGHT * q.x + UP * q.y + VIEW * back.sqrt() * 0.99;
+        let mut p = self.eye.right * q.x + self.eye.up * q.y + self.eye.view * back.sqrt() * 0.99;
         for _ in 0..500 {
-            p -= VIEW * 0.004;
+            p -= self.eye.view * 0.004;
             if p.length() > 1.0 {
                 return None;
             }
@@ -291,7 +294,7 @@ impl Scene {
     }
     /// Set a trinket down, or move one, with a puff of sand.
     pub fn place(&mut self, item: Item, at: Vec2, moving: Option<usize>) {
-        let turn = PI / 4.0 + self.rng.range(-0.3, 0.3);
+        let turn = PI / 4.0 + self.eye.yaw + self.rng.range(-0.3, 0.3);
         match moving {
             Some(i) => self.land.trinkets[i].at = at,
             None => self.land.trinkets.push(Trinket { item, at, turn }),
@@ -312,7 +315,7 @@ impl Scene {
 
     /// A soft wink of light where something was picked.
     pub fn greet(&mut self, p: Vec3) {
-        let on = p + VIEW * (1.05 - p.dot(VIEW));
+        let on = p + self.eye.view * (1.05 - p.dot(self.eye.view));
         self.add(Mote { look: Look::Star, size: 0.05, grow: -0.05, life: 0.5, front: true, glow: 0.9, color: [1.0, 0.97, 0.8, 1.0], ..mote(Way::Drift, on) });
     }
 
@@ -327,13 +330,13 @@ impl Scene {
         }
         // Sparks and a ring on the glass itself.
         let q = vec2(px - MID_X, MID_Y - py) / RS;
-        let on = RIGHT * q.x + UP * q.y + VIEW * 1.05;
+        let on = self.eye.right * q.x + self.eye.up * q.y + self.eye.view * 1.05;
         for (size, life) in [(0.16, 0.55), (0.10, 0.40)] {
             self.add(Mote { look: Look::Ring, size: 0.015, grow: size, life, front: true, glow: 0.7, color: [0.8, 1.0, 0.96, 0.75], ..mote(Way::Drift, on) });
         }
         for i in 0..8 {
             let a = i as f32 / 8.0 * TAU + self.rng.range(-0.2, 0.2);
-            let v = (RIGHT * a.cos() + UP * a.sin()) * self.rng.range(0.16, 0.34);
+            let v = (self.eye.right * a.cos() + self.eye.up * a.sin()) * self.rng.range(0.16, 0.34);
             let size = self.rng.range(0.012, 0.024);
             self.add(Mote { look: Look::Star, v, size, grow: -size, life: 0.6, front: true, glow: 0.8, color: [1.0, 0.97, 0.8, 1.0], turn: a, ..mote(Way::Drift, on) });
         }
@@ -686,7 +689,7 @@ impl Scene {
             // Usually the list has not changed, so look in the same place first.
             let was = old.get(n).filter(|o| o.0 == id).or_else(|| old.iter().find(|o| o.0 == id)).map(|o| o.1);
             let now = match was {
-                None => v.try_normalize().unwrap_or(RIGHT),
+                None => v.try_normalize().unwrap_or(AHEAD),
                 Some(w) if v.length() < 1.2 => w,
                 Some(w) => {
                     let v = v.normalize();
@@ -726,8 +729,8 @@ impl Scene {
                 }
             }
             if matches!(t.item, Item::Chest | Item::Shells) && self.rng.f() < dt * 0.5 {
-                let off = RIGHT * self.rng.range(-0.04, 0.04) + Vec3::Y * self.rng.range(0.03, 0.08);
-                self.add(Mote { look: Look::Star, size: 0.008, grow: 0.012, life: 0.7, glow: 0.9, color: [1.0, 0.97, 0.85, 0.9], ..mote(Way::Drift, p + off + VIEW * 0.04) });
+                let off = self.eye.right * self.rng.range(-0.04, 0.04) + Vec3::Y * self.rng.range(0.03, 0.08);
+                self.add(Mote { look: Look::Star, size: 0.008, grow: 0.012, life: 0.7, glow: 0.9, color: [1.0, 0.97, 0.85, 0.9], ..mote(Way::Drift, p + off + self.eye.view * 0.04) });
             }
         }
         // Krill breathe out, and leave a string of bubbles when they dart.
@@ -748,7 +751,7 @@ impl Scene {
         if !asleep.is_empty() && self.rng.f() < dt * (asleep.len() as f32 * 0.16).min(4.0) {
             let at = asleep[(self.rng.f() * asleep.len() as f32) as usize % asleep.len()];
             if at.length() < 0.90 {
-                let v = Vec3::Y * 0.055 + RIGHT * self.rng.range(0.005, 0.03);
+                let v = Vec3::Y * 0.055 + self.eye.right * self.rng.range(0.005, 0.03);
                 let turn = self.rng.range(-0.25, 0.25);
                 self.add(Mote { look: Look::Zed, v, size: 0.010, grow: 0.016, life: 2.4, glow: 0.6, color: [0.86, 0.94, 1.0, 0.9], turn, ..mote(Way::Drift, at) });
             }
@@ -925,6 +928,7 @@ impl Scene {
         let wet = sim.moisture() as f32;
         let mut f = Frame {
             time: self.time,
+            eye: self.eye,
             glow: self.glow,
             level,
             bloom: ((sim.algae as f32 - 10.0) / 36.0).clamp(0.0, 1.0),
@@ -944,14 +948,14 @@ impl Scene {
 
         let dark = self.darkness();
         for (n, k) in sim.krill.iter().enumerate().filter(|(_, k)| k.placed) {
-            let d = self.facing.get(n).map_or(RIGHT, |d| d.1);
+            let d = self.facing.get(n).map_or(AHEAD, |d| d.1);
             let size = krill_size(k);
             let nap = k.sleep.max(0.0);
             let p = to_globe(k.pos) + Vec3::Y * 0.005 * nap * (self.time * 1.1 + k.lifespan as f32 * 9.0).sin();
             f.krill.push(Creature { pos: [p.x, p.y, p.z, size], dir: [d.x, d.y, d.z, k.phase], tint: [1.0 - smooth(0.2, 0.75, k.health as f32), 0.0, 0.0, self.lids(k.lifespan, nap)] });
         }
         for (n, b) in sim.bugs.iter().enumerate().filter(|(_, b)| b.placed) {
-            let d = self.facing.get(sim.krill.len() + n).map_or(RIGHT, |d| d.1);
+            let d = self.facing.get(sim.krill.len() + n).map_or(AHEAD, |d| d.1);
             let p = to_globe(b.pos);
             let nap = b.sleep.max(0.0);
             let lids = self.lids(b.lifespan, nap);
@@ -1009,7 +1013,7 @@ impl Scene {
         let day = 1.0 - dark;
         // Light falls from the lamp, with dust turning in it.
         f.sparks[2].push(Spark::new(Look::Beam, vec3(0.0, 0.28, 0.0), 0.62, [1.0, 0.95, 0.76, 0.24 * day * self.glow.min(1.0)], 0.0, 1.0, 1.0));
-        f.sparks[3].push(Spark::new(Look::Glow, vec3(0.0, 0.89, 0.0) + VIEW * 0.4, 0.42, [1.0, 0.94, 0.74, 0.34 * day], 0.0, 0.5, 1.0));
+        f.sparks[3].push(Spark::new(Look::Glow, vec3(0.0, 0.89, 0.0) + self.eye.view * 0.4, 0.42, [1.0, 0.94, 0.74, 0.34 * day], 0.0, 0.5, 1.0));
         for i in 0..70 {
             let (a, b, c) = (pick(i, 1), pick(i, 2), pick(i, 3));
             let turn = a * TAU + t * 0.05 * (0.5 + b);
@@ -1024,7 +1028,7 @@ impl Scene {
         }
         // Castle windows spill a little light after dark.
         for t in self.land.trinkets.iter().filter(|t| t.item == Item::Castle && dark > 0.02) {
-            let p = vec3(t.at.x, self.land.base(t.at) + 0.08, t.at.y) + VIEW * 0.10;
+            let p = vec3(t.at.x, self.land.base(t.at) + 0.08, t.at.y) + self.eye.view * 0.10;
             let flicker = 0.92 + 0.08 * (t.turn * 50.0 + self.time * 5.0).sin();
             f.sparks[if p.y < level { 1 } else { 2 }].push(Spark::new(Look::Glow, p, 0.24, [1.0, 0.74, 0.34, 0.42 * dark * flicker], 0.0, 1.0, 1.0));
         }
@@ -1043,16 +1047,15 @@ impl Scene {
                 }
             }
         }
-        // Condensation runs down the near glass.
+        // Condensation runs down the glass, and shows on the near side.
         let wet = ((sim.vapour as f32 / 10.0).min(1.0) * self.beads.len() as f32) as usize;
         let frost = f.seasons[3];
         for d in &self.beads[..wet] {
             let y = 0.80 - d.fall * (0.78 - level);
-            let a = (d.around * 1.1 - 0.05) * PI * 0.92;
+            let a = d.around * TAU;
             let r = (1.0 - y * y).max(0.0).sqrt();
             let p = vec3(a.sin() * r, y, a.cos() * r);
-            let p = vec3(p.x * 0.8 + p.z * 0.6, p.y, p.z * 0.8 - p.x * 0.6).normalize();
-            if p.dot(VIEW) < 0.25 {
+            if p.dot(self.eye.view) < 0.25 {
                 continue;
             }
             let size = 0.0045 + 0.0075 * d.size * d.size;
@@ -1067,7 +1070,7 @@ impl Scene {
                 let close = i % 17 == 5;
                 let y = 1.35 - (b * 7919.0 + t * fall * (0.7 + 0.7 * c)).rem_euclid(2.7);
                 let x = (a - 0.5) * 4.4 + (t * (0.4 + b * 0.5) + a * 40.0).sin() * sway;
-                let p = RIGHT * x + UP * y + VIEW * if close { 1.3 } else { -1.4 };
+                let p = self.eye.right * x + self.eye.up * y + self.eye.view * if close { 1.3 } else { -1.4 };
                 let turn = t * (c - 0.5) * 2.2 + a * TAU;
                 let n = i % 3;
                 let (look, color, size) = match kind {
@@ -1156,6 +1159,44 @@ mod tests {
             assert!(sim.krill.iter().any(|k| k.sleep < 0.0));
             (0..600).for_each(|_| sc.animate(&mut sim, 1.0 / 60.0, 1.0));
             assert!(sim.krill.iter().all(|k| k.sleep > 0.9));
+        }
+    }
+
+    #[test]
+    fn what_is_drawn_can_be_clicked_from_any_side() {
+        let mut sim = Sim::new(5);
+        let mut sc = Scene::new(5);
+        (0..120).for_each(|_| sc.animate(&mut sim, 1.0 / 60.0, 1.0));
+        for side in 0..8 {
+            sc.eye = Eye::at(side as f32 * TAU / 8.0);
+            let Eye { view, right, up, .. } = sc.eye;
+            assert!(view.dot(right).abs() < 1e-5 && view.dot(up).abs() < 1e-5 && right.cross(up).distance(view) < 1e-5);
+            // Each krill in plain sight is found at the place it is drawn.
+            let (mut found, mut tried) = (0, 0);
+            for k in &sim.krill {
+                let Some((p, _)) = sc.around(Subject::Krill(k.lifespan), &sim) else { continue };
+                let at = sc.picture(p);
+                tried += 1;
+                found += matches!(sc.pick(at.x, at.y, 1.0, &sim), Some(Subject::Krill(_))) as usize;
+            }
+            assert!(found * 2 > tried, "side {side}: {found} of {tried}");
+            // The ground under a point is drawn back at that point.
+            let mut hits = 0;
+            for i in 0..400 {
+                let at = vec2(20.0 + (i % 20) as f32 * 15.0, 20.0 + (i / 20) as f32 * 15.0);
+                if let Some(q) = sc.ground(at.x, at.y) {
+                    // The slice of earth against the glass leads to the ground above it.
+                    let flat = (at - vec2(MID_X, MID_Y)) / RS;
+                    let glass = right * flat.x - up * flat.y + view * (1.0 - flat.length_squared()).max(0.0).sqrt() * 0.99;
+                    if glass.y < sc.land.base(vec2(glass.x, glass.z)) {
+                        continue;
+                    }
+                    hits += 1;
+                    let back = sc.picture(vec3(q.x, sc.land.base(q), q.y));
+                    assert!(back.distance(at) < 3.0, "side {side}: {at} {back}");
+                }
+            }
+            assert!(hits > 40, "side {side}: {hits}");
         }
     }
 

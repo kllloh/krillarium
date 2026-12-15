@@ -192,7 +192,12 @@ async fn run() {
         for (key, dx, dy) in [(mq::KeyCode::Left, -1.0, 0.0), (mq::KeyCode::Right, 1.0, 0.0), (mq::KeyCode::Up, 0.0, -1.0), (mq::KeyCode::Down, 0.0, 1.0)] {
             if mq::is_key_down(key) {
                 let d = 260.0 * mq::get_frame_time().min(0.1);
-                app.pan(dx * d, dy * d);
+                app.arrows(dx * d, dy * d);
+            }
+        }
+        for (key, way) in [(mq::KeyCode::Q, -1.0), (mq::KeyCode::E, 1.0)] {
+            if mq::is_key_down(key) {
+                app.turn(way * 2.6 * mq::get_frame_time().min(0.1));
             }
         }
         if mq::is_key_pressed(mq::KeyCode::Space) {
@@ -253,6 +258,10 @@ async fn shot(mut screen: Screen, path: &str) {
     app.sim.advance((days - 0.2).max(0.0));
     for _ in 0..360 {
         app.update(1.0 / 60.0);
+    }
+    if let Some(a) = arg("--turn") {
+        app.turn(a.parse::<f32>().unwrap().to_radians());
+        (0..240).for_each(|_| app.update(1.0 / 60.0));
     }
     for _ in 1..arg("--zoom").map_or(1, |z| z.parse().unwrap()) {
         app.zoom_by(1, arg("--at").and_then(|a| a.split_once(',').map(|(x, y)| (x.parse().unwrap(), y.parse().unwrap()))).unwrap_or((0.0, 0.0)));

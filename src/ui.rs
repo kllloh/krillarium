@@ -3,7 +3,7 @@
 
 use crate::audio::{Cue, Mix};
 use crate::canvas::*;
-use crate::gfx::{Frame, Look, Spark, VIEW};
+use crate::gfx::{Eye, Frame, Look, Spark};
 use crate::scene::{Flourish, Scene, RS, VIEW_H, VIEW_W};
 use crate::shop::{Item, Trinket, GEAR, MAX_TRINKETS};
 use crate::sim::{Mood, Sample, Sim};
@@ -29,6 +29,8 @@ struct Grab {
     from: (f32, f32),
     cam: (f32, f32),
     moved: bool,
+    /// Where the pointer was last, for turning the globe.
+    last: f32,
 }
 
 /// The animal or plant whose card is open.
@@ -86,6 +88,10 @@ pub struct App {
     watch: Option<Watch>,
     /// How far the globe has moved over to make room for the card.
     aside: f32,
+    /// How much further the globe has to turn, in radians, and how fast the
+    /// pointer is turning it.
+    turning: f32,
+    flick: f32,
     pub pearls: f64,
     pub shop: bool,
     placing: Option<Placing>,
@@ -116,6 +122,8 @@ impl App {
             wheel_rest: 0.0,
             watch: None,
             aside: 0.0,
+            turning: 0.0,
+            flick: 0.0,
             pearls: PURSE,
             shop: false,
             placing: None,
@@ -125,7 +133,7 @@ impl App {
     /// The whole tank as text: the landscape's seed, then the ecosystem.
     pub fn to_text(&mut self) -> String {
         let gear: String = self.sim.gear.iter().map(|g| if *g { '1' } else { '0' }).collect();
-        let mut s = format!("seed {}\nsound {}\nshop {:.3} {gear}\n", self.seed, self.sound as u8, self.pearls);
+        let mut s = format!("seed {}\nsound {}\nshop {:.3} {gear}\nside {:.3}\n", self.seed, self.sound as u8, self.pearls, (self.scene.eye.yaw + self.turning).rem_euclid(std::f32::consts::TAU));
         for t in &self.scene.land.trinkets {
             s += &format!("decor {} {} {} {}\n", t.item as u8, t.at.x, t.at.y, t.turn);
         }
@@ -150,6 +158,7 @@ impl App {
                     app.pearls = pearls.parse().ok().filter(|p| (0.0..1e6).contains(p))?;
                     gear.iter_mut().zip(owned.chars()).for_each(|(g, c)| *g = c == '1');
                 }
+                ["side", yaw] => app.turn_to(yaw.parse().ok().filter(|y: &f32| y.abs() < 10.0)?),
                 ["decor", item, x, y, turn] => {
                     let item = *Item::ALL.get(item.parse::<usize>().ok()?)?;
                     let n: Vec<f32> = [x, y, turn].iter().map(|v| v.parse().ok().filter(|v: &f32| v.abs() < 10.0)).collect::<Option<_>>()?;
@@ -189,6 +198,10 @@ impl App {
         self.confirm -= dt;
         self.wheel_rest -= dt;
         self.ease_zoom(dt);
+        let step = self.turning * (1.0 - (-dt * 5.0).exp());
+        self.turning -= step;
+        self.turn_to(self.scene.eye.yaw + step);
+        self.flick *= (-dt * 12.0).exp();
         self.aside += (self.watch.is_some() as u8 as f32 - self.aside) * (dt * 7.0).min(1.0);
         if let Some(n) = &mut self.note {
             n.1 -= dt;
@@ -234,6 +247,21 @@ impl App {
     /// Move the view, in screen pixels.
     pub fn pan(&mut self, dx: f32, dy: f32) {
         self.cam = (self.cam.0 + dx / self.zoom, self.cam.1 + dy / self.zoom);
+    }
+    fn turn_to(&mut self, yaw: f32) {
+        self.scene.eye = Eye::at(yaw.rem_euclid(std::f32::consts::TAU));
+    }
+    /// Turn the globe smoothly. Above 0 brings its right side to the front.
+    pub fn turn(&mut self, by: f32) {
+        self.turning = (self.turning + by).clamp(-6.0, 6.0);
+    }
+    /// Arrow keys turn the whole globe, or look about when it is zoomed in.
+    pub fn arrows(&mut self, dx: f32, dy: f32) {
+        if self.zoom_to == 1 {
+            self.turn(dx * 0.010);
+        } else {
+            self.pan(dx, dy);
+        }
     }
     /// Two fingers are down, so this is not a tap or a drag.
     pub fn forget_press(&mut self) {
@@ -285,7 +313,7 @@ impl App {
         let Some(w) = &mut self.watch else { return false };
         if let Some((p, _)) = self.scene.around(w.who, &self.sim) {
             // Seen whole, the globe moves aside instead.
-            w.right = self.zoom_to > 1 && (Scene::picture(p).x - self.cam.0) * self.zoom < -60.0;
+            w.right = self.zoom_to > 1 && (self.scene.picture(p).x - self.cam.0) * self.zoom < -60.0;
             self.scene.greet(p);
         }
         true
@@ -360,13 +388,15 @@ impl App {
             self.ptr.pressed = false;
         }
         let ptr = self.ptr;
-        let on_globe = ptr.x < room && !on_card && !self.shop && !on_purse && !self.over(room - 134.0, cv.h - 26.0, 134.0, 26.0);
+        let on_globe = ptr.x < room && !on_card && !self.shop && !on_purse && !self.over(room - 174.0, cv.h - 26.0, 174.0, 26.0);
         if ptr.wheel != 0.0 && ptr.x < room && !self.shop && self.wheel_rest <= 0.0 {
             self.zoom_by(if ptr.wheel > 0.0 { 1 } else { -1 }, off);
             self.wheel_rest = 0.12;
         }
         if ptr.pressed && on_globe {
-            self.grab = Some(Grab { from: (ptr.x, ptr.y), cam: self.cam, moved: false });
+            self.grab = Some(Grab { from: (ptr.x, ptr.y), cam: self.cam, moved: false, last: ptr.x });
+            // A touch stops a spinning globe.
+            (self.turning, self.flick) = (0.0, 0.0);
         }
         if let Some(g) = &mut self.grab {
             let d = (ptr.x - g.from.0, ptr.y - g.from.1);
@@ -375,8 +405,23 @@ impl App {
                 self.cam = (g.cam.0 - d.0 / self.zoom, g.cam.1 - d.1 / self.zoom);
                 self.anchor = None;
             }
-            if !ptr.down {
-                if !g.moved {
+            let mut slide = 0.0;
+            if ptr.down && g.moved && self.zoom_to == 1 {
+                slide = (g.last - ptr.x) / (RS * self.zoom) * 1.2;
+                g.last = ptr.x;
+                self.flick += slide;
+            }
+            let (moved, let_go) = (g.moved, !ptr.down);
+            if slide != 0.0 {
+                self.turn_to(self.scene.eye.yaw + slide);
+            }
+            if let_go {
+                if moved && self.zoom_to == 1 {
+                    // It glides on a little after a flick.
+                    self.turn(self.flick * 1.6);
+                    self.changed = true;
+                }
+                if !moved {
                     let at = (self.cam.0 + off.0 / self.zoom, self.cam.1 + off.1 / self.zoom);
                     // Something living opens its card. Anywhere else is the glass.
                     if self.placing.is_some() {
@@ -415,7 +460,7 @@ impl App {
                 let (ok, q) = (room.is_some(), room.unwrap_or(q));
                 let spot = macroquad::math::vec3(q.x, self.scene.land.base(q), q.y);
                 let c = if ok { [0.65, 1.0, 0.45, 1.0] } else { [1.0, 0.40, 0.34, 1.0] };
-                ring = Some(Spark::new(Look::Ring, spot + VIEW * (1.05 - spot.dot(VIEW)), p.item.info().foot * 1.1, c, 0.0, 0.62, 1.0));
+                ring = Some(Spark::new(Look::Ring, spot + self.scene.eye.view * (1.05 - spot.dot(self.scene.eye.view)), p.item.info().foot * 1.1, c, 0.0, 0.62, 1.0));
             }
         }
         self.messages(cv);
@@ -513,7 +558,7 @@ impl App {
         }
         // Drawn on the near side so that nothing covers it.
         let beat = 1.0 + 0.05 * (self.clock * 4.0).sin();
-        Some(Spark::new(Look::Ring, p + VIEW * (1.05 - p.dot(VIEW)), size * 1.15 * beat, [1.0, 0.93, 0.62, 0.95], 0.0, 1.0, 1.0))
+        Some(Spark::new(Look::Ring, p + self.scene.eye.view * (1.05 - p.dot(self.scene.eye.view)), size * 1.15 * beat, [1.0, 0.93, 0.62, 0.95], 0.0, 1.0, 1.0))
     }
 
     fn pearl(cv: &mut Canvas, x: f32, y: f32, r: f32) {
@@ -665,10 +710,25 @@ impl App {
     /// Zoom and sound, in the empty corner below the globe.
     fn stage_buttons(&mut self, cv: &mut Canvas, room: f32) {
         let (x, y) = (room - 130.0, cv.h - 23.0);
+        for (dx, way, hint) in [(-40.0, -1.0f32, "Turn the globe. You can drag it too."), (-20.0, 1.0, "Turn the globe. You can drag it too.")] {
+            if self.button(cv, x + dx, y, 17.0, "", false, Some(hint)) {
+                self.turn(way * std::f32::consts::FRAC_PI_4);
+            }
+            // Three quarters of a ring, with an arrowhead at its end.
+            let (mx, my) = (x + dx + 8.5, y + 7.6);
+            let at = |a: f32, r: f32| (mx + way * a.sin() * r, my - a.cos() * r);
+            for i in 0..9 {
+                let a = |i: i32| -2.6 + i as f32 * 0.42;
+                cv.line(at(a(i), 3.7), at(a(i + 1), 3.7), 0.65, FOAM);
+            }
+            let (tip, end) = (at(1.75, 3.9), 1.18);
+            cv.line(tip, at(end, 1.9), 0.65, FOAM);
+            cv.line(tip, at(end, 5.9), 0.65, FOAM);
+        }
         if self.button(cv, x, y, 17.0, "\u{2212}", false, Some("Zoom out. The mouse wheel works too.")) {
             self.zoom_by(-1, (0.0, 0.0));
         }
-        if self.button(cv, x + 20.0, y, 36.0, &format!("{}%", self.zoom_to * 100), false, Some("Drag to look around. Press to see it all.")) {
+        if self.button(cv, x + 20.0, y, 36.0, &format!("{}%", self.zoom_to * 100), false, Some("Press to see the whole globe.")) {
             self.zoom_out_fully();
         }
         if self.button(cv, x + 59.0, y, 17.0, "+", false, Some("Zoom in. The mouse wheel works too.")) {
@@ -1138,6 +1198,57 @@ mod tests {
         let (bx, by) = (card_x(w.right, 468.0) + 90.0, CARD_Y + w.tall - 15.0);
         click(&mut back, &mut cv, bx, by);
         assert!(back.pearls == had + 90.0 && back.scene.land.trinkets.len() == n - 1);
+    }
+
+    #[test]
+    fn the_globe_turns() {
+        let mut app = App::new(2);
+        let mut cv = Canvas::new(640.0, 360.0);
+        let yaw = |a: &App| a.scene.eye.yaw;
+        let at = |x: f32, down, pressed| Pointer { x, y: 180.0, down, pressed, wheel: 0.0 };
+        // Dragging moves the front of the globe with the pointer.
+        let front = app.scene.eye.view;
+        app.draw(&mut cv, at(200.0, true, true), 3.0);
+        for i in 1..=10 {
+            app.draw(&mut cv, at(200.0 + i as f32 * 5.0, true, false), 3.0);
+            app.update(1.0 / 60.0);
+        }
+        let x = front.dot(app.scene.eye.right) * RS;
+        assert!((40.0..70.0).contains(&x), "{x}");
+        // Letting go opens nothing, and it glides to a stop.
+        let was = yaw(&app);
+        app.draw(&mut cv, at(250.0, false, false), 3.0);
+        assert!(app.watch.is_none());
+        (0..200).for_each(|_| app.update(1.0 / 60.0));
+        let rest = yaw(&app);
+        assert!(rest < was && was - rest < 1.5, "{was} {rest}");
+        app.update(0.1);
+        assert!((yaw(&app) - rest).abs() < 1e-3);
+        // It is still facing that way after a save.
+        let text = app.to_text();
+        let back = App::from_text(&text).unwrap();
+        assert!((yaw(&back) - rest).abs() < 1e-3);
+        assert!(App::from_text(&text.replace("side ", "side x")).is_none());
+        // Eight presses of a button go all the way round, even when paused.
+        app.set_speed(0.0);
+        for _ in 0..8 {
+            click(&mut app, &mut cv, 468.0 - 130.0 - 12.0, 360.0 - 15.0);
+            (0..240).for_each(|_| app.update(1.0 / 60.0));
+        }
+        assert!((yaw(&app) - rest).abs() < 0.02, "{} {rest}", yaw(&app));
+        // Saved in the middle of a turn, it opens where the turn would have ended.
+        app.turn(0.8);
+        app.update(1.0 / 60.0);
+        let mid = app.to_text();
+        (0..240).for_each(|_| app.update(1.0 / 60.0));
+        assert!((yaw(&App::from_text(&mid).unwrap()) - yaw(&app)).abs() < 2e-3);
+        // Zoomed in, a drag looks around instead.
+        app.zoom_by(1, (0.0, 0.0));
+        (0..120).for_each(|_| app.update(1.0 / 60.0));
+        let (was, cam) = (yaw(&app), app.cam);
+        app.draw(&mut cv, at(200.0, true, true), 3.0);
+        app.draw(&mut cv, at(240.0, true, false), 3.0);
+        assert!(yaw(&app) == was && app.cam != cam);
     }
 
     #[test]

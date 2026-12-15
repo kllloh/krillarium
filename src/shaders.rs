@@ -82,8 +82,9 @@ vec3 through_water(vec3 c, vec3 p, float clear) {
     return mix(c, w * bright, k * (0.78 + 0.22 * u_water.y));
 }
 
+float keep = 0.0; // light that shadows cannot take away
 vec3 lit(vec3 base, vec3 n, vec3 p, float gloss) {
-    float sh = shade(p, n);
+    float sh = max(shade(p, n), keep);
     float d = dot(n, u_light.xyz) * 0.5 + 0.5;
     // Two soft cartoon steps laid over a smooth falloff.
     float band = 0.45 * smoothstep(0.40, 0.56, d) + 0.30 * smoothstep(0.74, 0.86, d) + 0.25 * d;
@@ -208,12 +209,15 @@ pub fn land_frag() -> String {
     format!("{COMMON}{LIT}{}", r#"
 varying vec3 v_p; varying vec3 v_n; varying vec4 v_c; varying vec4 v_k;
 
-// Rounded pebbles: x is a shade per pebble, y is 1 inside.
-vec2 pebbles(vec2 p) {
+// Rounded pebbles: x is a shade per pebble, y is 1 inside. The pattern
+// repeats every `round` across, so that it can meet itself behind the globe.
+vec2 pebbles(vec2 p, float round) {
     vec2 i = floor(p), f = fract(p), best = vec2(0.0, 9.0);
     for (int a = -1; a <= 1; a++) for (int b = -1; b <= 1; b++) {
         vec2 g = vec2(float(a), float(b));
-        float h = hash(i + g);
+        vec2 cell = i + g;
+        if (round > 0.0) cell.x = mod(cell.x, round);
+        float h = hash(cell);
         vec2 d = g + 0.5 + 0.34 * vec2(sin(h * 40.0), cos(h * 57.0)) - f;
         float l = dot(d, d) / (0.5 + h * 0.6);
         if (l < best.y) best = vec2(h, l);
@@ -231,16 +235,17 @@ void main() {
     if (v_c.a > 0.5) {
         // A slice through the ground.
         float a = atan(p.z, p.x);
-        vec2 q = vec2(a * 7.0, p.y * 9.0);
-        float wave = (noise(vec2(a * 5.0, 1.0)) - 0.5) * 0.05;
+        vec2 ring = normalize(p.xz) * 5.0;
+        float wave = (noise(ring + 20.0) - 0.5) * 0.05;
+        keep = 0.85;
         float top = v_c.b;
         float earthy = smoothstep(0.50, 0.46, v_c.r);
         c = mix(sand, earth, earthy);
-        c = mix(c, mix(vec3(0.36, 0.22, 0.24), vec3(0.44, 0.28, 0.26), noise(q * 2.0)), smoothstep(0.0, 0.008, top - 0.07 - wave * 0.6));
-        vec2 s = pebbles(q * vec2(1.3, 1.6));
+        c = mix(c, mix(vec3(0.36, 0.22, 0.24), vec3(0.44, 0.28, 0.26), noise(ring * 2.8 + 40.0 + p.y * vec2(18.0, 9.0))), smoothstep(0.0, 0.008, top - 0.07 - wave * 0.6));
+        vec2 s = pebbles(vec2(a * 57.0 / 6.2831853, p.y * 14.4), 57.0);
         c = mix(c, c * (1.12 + 0.35 * s.x), s.y * step(0.62, s.x) * step(0.09, top));
         c = mix(c, vec3(0.90, 0.70, 0.47), smoothstep(0.0, 0.006, -0.735 - wave - p.y));
-        vec2 g = pebbles(q * vec2(2.6, 2.4));
+        vec2 g = pebbles(vec2(a * 114.0 / 6.2831853, p.y * 21.6), 114.0);
         vec3 stones = mix(vec3(0.13, 0.30, 0.38), mix(vec3(0.24, 0.52, 0.58), vec3(0.52, 0.72, 0.70), g.x), g.y);
         c = mix(c, stones, smoothstep(0.0, 0.006, -0.775 - wave - p.y));
         c *= 1.0 - 0.35 * smoothstep(0.012, 0.0, top) ;
@@ -252,7 +257,7 @@ void main() {
         c *= 1.0 - 0.07 * smoothstep(0.2, 0.9, sin(p.x * 60.0 + sin(p.z * 22.0) * 2.2)) * step(0.05, shore);
         c = mix(c, vec3(0.45, 0.33, 0.28), smoothstep(0.0, 0.10, u_water.z - noise(p.xz * 17.0 + 9.0)) * step(0.0, shore) * 0.8);
         float e = smoothstep(0.464, 0.460, v_c.r + (soft - 0.5) * 0.018);
-        vec2 s = pebbles(p.xz * 30.0);
+        vec2 s = pebbles(p.xz * 30.0, 0.0);
         vec3 soil = mix(earth, earth * (1.10 + 0.5 * s.x), s.y * step(0.80, s.x));
         soil *= 1.0 - 0.10 * smoothstep(0.55, 0.60, noise(p.xz * 24.0 + 40.0));
         c = mix(c, soil, e);
@@ -516,6 +521,8 @@ void main() {
     // The waterline where it meets the glass.
     float brim = smoothstep(R - 0.0095 - u_view.w, R - 0.0080, r);
     a = max(a, brim * 0.9);
+    // There is no waterline where earth fills the glass.
+    a *= smoothstep(-0.022, -0.008, depth);
     c = mix(c, vec3(0.93, 1.0, 0.98), smoothstep(0.2, 0.7, a));
     gl_FragColor = vec4(c * bright, min(a, 1.0));
 }"#)

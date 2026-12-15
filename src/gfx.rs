@@ -23,6 +23,28 @@ pub const VIEW: Vec3 = Vec3::new(0.612_372_4, 0.5, 0.612_372_4);
 pub const RIGHT: Vec3 = Vec3::new(std::f32::consts::FRAC_1_SQRT_2, 0.0, -std::f32::consts::FRAC_1_SQRT_2);
 pub const UP: Vec3 = Vec3::new(-0.353_553_4, 0.866_025_4, -0.353_553_4);
 
+/// Where the globe is seen from. Turning the globe one way is the same as
+/// walking round it the other way, so nothing inside has to move.
+#[derive(Clone, Copy)]
+pub struct Eye {
+    pub view: Vec3,
+    pub right: Vec3,
+    pub up: Vec3,
+    /// How far round, in radians.
+    pub yaw: f32,
+}
+impl Default for Eye {
+    fn default() -> Eye {
+        Eye::at(0.0)
+    }
+}
+impl Eye {
+    pub fn at(yaw: f32) -> Eye {
+        let r = macroquad::math::Mat3::from_rotation_y(yaw);
+        Eye { view: r * VIEW, right: r * RIGHT, up: r * UP, yaw }
+    }
+}
+
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct Uniforms {
@@ -115,6 +137,7 @@ pub struct Frame {
     pub half: (f32, f32),
     pub pixel: f32,
     pub time: f32,
+    pub eye: Eye,
     /// Brightness of the lamp, 0 to 1.
     pub glow: f32,
     pub level: f32,
@@ -370,6 +393,9 @@ impl Gfx {
         let pixel = f.pixel / detail;
         let w = self.world.as_ref().unwrap();
 
+        // The lamp belongs to the room, so its slant stays put as the globe turns.
+        let Eye { view, right, up, yaw } = f.eye;
+        let round = macroquad::math::Mat3::from_rotation_y(yaw);
         let light = vec3(-0.16, 1.0, 0.46).normalize();
         let day = (f.glow * 1.5).clamp(0.0, 1.0);
         let mix = |a: Vec3, b: Vec3| a.lerp(b, day);
@@ -384,9 +410,10 @@ impl Gfx {
         let (cx, cy) = f.centre;
         let (zx, zy) = (1.0 / f.half.0, 1.0 / f.half.1);
         let rows = |x: Vec4, y: Vec4, z: Vec4| Mat4::from_cols(x, y, z, vec4(0.0, 0.0, 0.0, 1.0)).transpose();
-        let vp = rows((RIGHT * zx).extend(-cx * zx), (UP * zy).extend(-cy * zy), (-VIEW * 0.4).extend(0.0));
+        let vp = rows((right * zx).extend(-cx * zx), (up * zy).extend(-cy * zy), (-view * 0.4).extend(0.0));
         let side = light.cross(Vec3::Z).normalize();
         let fore = side.cross(light);
+        let [light, side, fore] = [light, side, fore].map(|v| round * v);
         let lvp = rows((side * 0.95).extend(0.0), (fore * 0.95).extend(0.0), (-light * 0.8).extend(0.0));
 
         let mut ripples = [vec4(9.0, 9.0, 0.0, 0.0); 8];
@@ -400,9 +427,9 @@ impl Gfx {
             lamp: lamp.extend(day),
             sky: sky.extend(1.0 - day),
             gnd: gnd.extend(f.time),
-            view: VIEW.extend(pixel),
-            right: RIGHT.extend(0.0),
-            up: UP.extend(0.0),
+            view: view.extend(pixel),
+            right: right.extend(0.0),
+            up: up.extend(0.0),
             water: vec4(f.level, f.bloom, f.rot, f.wilt),
             season: f.seasons.into(),
             grow: vec4(f.fern, f.weed, f.moss, f.flowers),
