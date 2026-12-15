@@ -5,7 +5,7 @@ edition = "2021"
 description = "A sealed pixel-art terrarium of tiny krill and plants"
 
 [dependencies]
-macroquad = { version = "0.4", default-features = false }
+macroquad = { version = "0.4", default-features = false, features = ["audio"] }
 
 [profile.dev]
 opt-level = 2

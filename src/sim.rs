@@ -14,6 +14,10 @@ pub const O2_WATER_REF: f64 = 10.0;
 const O2_AIR_REF: f64 = 80.0;
 const SOIL_CAP: f64 = 50.0;
 pub const MAX_KRILL: usize = 130;
+/// Beetles and fireflies are each capped at this many.
+const MAX_BUGS: usize = 26;
+/// Days in a year; each season is a quarter of it.
+pub const YEAR: f64 = 48.0;
 /// Biology advances in fixed steps of this many days.
 pub const STEP: f64 = 1.0 / 480.0;
 
@@ -90,6 +94,45 @@ impl Krill {
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
+pub enum BugKind {
+    /// Crawls on the bank and eats fallen litter.
+    Beetle,
+    /// Sips from ferns and moss, and glows after dark.
+    Firefly,
+}
+
+#[derive(Clone)]
+pub struct Bug {
+    pub kind: BugKind,
+    pub mass: f64,
+    pub age: f64,
+    pub lifespan: f64,
+    pub health: f64,
+    pub rest: f64,
+    // As with krill, movement belongs to the scene.
+    pub pos: [f32; 3],
+    pub vel: [f32; 3],
+    pub phase: f32,
+    pub placed: bool,
+}
+impl Bug {
+    fn new(kind: BugKind, mass: f64, rng: &mut Rng) -> Self {
+        Bug {
+            kind,
+            mass,
+            age: 0.0,
+            lifespan: rng.range(14.0, 30.0) as f64,
+            health: 1.0,
+            rest: rng.range(2.0, 5.0) as f64,
+            pos: [0.0; 3],
+            vel: [0.0; 3],
+            phase: rng.f() * 6.28,
+            placed: false,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Mood {
     Thriving,
     Stable,
@@ -120,6 +163,8 @@ pub struct Sim {
     pub litter: f64,
     pub cysts: f64,
     pub krill: Vec<Krill>,
+    pub bugs: Vec<Bug>,
+    pub bug_eggs: f64,
     pub pond: f64,
     pub soil: f64,
     pub vapour: f64,
@@ -154,6 +199,9 @@ impl Sim {
                 Krill::new(m, a, &mut rng)
             })
             .collect();
+        let bugs = (0..11)
+            .map(|i| Bug::new(if i < 6 { BugKind::Beetle } else { BugKind::Firefly }, 0.2, &mut rng))
+            .collect();
         let mut s = Sim {
             day: 0.3,
             ctl: Controls::default(),
@@ -170,6 +218,8 @@ impl Sim {
             litter: 3.0,
             cysts: 0.6,
             krill,
+            bugs,
+            bug_eggs: 0.6,
             pond: 80.0,
             soil: 31.0,
             vapour: 5.0,
@@ -206,10 +256,19 @@ impl Sim {
         ((h / 2.0 - from_noon) / 1.2 + 0.5).clamp(0.0, 1.0)
     }
 
-    /// Room temperature drifts with the seasons, which is why a tank that was
-    /// fine last month may need its thermostat moved.
-    pub fn season(&self) -> f64 {
-        5.0 * (self.day / 12.0).min(1.0) * (self.day * std::f64::consts::TAU / 48.0).sin()
+    /// How strongly each season is felt: spring, summer, autumn, winter.
+    /// They fade into one another and always add up to one.
+    pub fn seasons(&self) -> [f64; 4] {
+        [6.0, 18.0, 30.0, 42.0].map(|peak| ((self.day - peak) * std::f64::consts::TAU / YEAR).cos().max(0.0).powi(2))
+    }
+    /// The calendar: which season it is, and the day within it from 1.
+    pub fn calendar(&self) -> (&'static str, i32) {
+        let d = self.day % YEAR;
+        (["Spring", "Summer", "Autumn", "Winter"][(d / 12.0) as usize % 4], (d % 12.0) as i32 + 1)
+    }
+    /// How far the season pushes the room's temperature. A new tank is eased in.
+    pub fn drift(&self) -> f64 {
+        5.0 * (self.day / 12.0).min(1.0) * ((self.day - 6.0) * std::f64::consts::TAU / YEAR).sin()
     }
 
     fn photosynthesis(&mut self, want: f64) -> f64 {
@@ -233,7 +292,7 @@ impl Sim {
         let c = self.ctl;
         self.light_now = c.light * self.lamp();
         let light = self.light_now;
-        let target = c.thermostat() + self.season() + light * 3.0;
+        let target = c.thermostat() + self.drift() + light * 3.0;
         self.temp += (target - self.temp) * (dt * 6.0).min(1.0);
         let t = self.temp;
         let pace = 2f64.powf((t - 20.0) / 10.0);
@@ -292,28 +351,32 @@ impl Sim {
         self.weed -= d;
         self.detritus += d;
 
+        // Spring pushes growth on land, winter checks it, autumn drops leaves.
+        let [spring, _, autumn, winter] = self.seasons();
+        let flush = 1.0 + 0.25 * spring - 0.25 * winter;
+
         // Land plants: moss likes it wet and mild, ferns like it just damp.
         let scorch = ramp(light, 0.8, 1.0);
         let moss_ok = ramp(wet, 0.25, 0.55);
         let fern_ok = ramp(wet, 0.15, 0.4) * (1.0 - ramp(wet, 0.8, 0.98));
         let g = self.photosynthesis(
-            0.55 * self.moss * warmth(t, 19.0, 9.0) * sat(light, 0.2) * food * moss_ok * (1.0 - self.moss / 40.0).max(0.0) * dt,
+            flush * 0.55 * self.moss * warmth(t, 19.0, 9.0) * sat(light, 0.2) * food * moss_ok * (1.0 - self.moss / 40.0).max(0.0) * dt,
         );
         self.o2_air += g;
         self.moss += g;
         let r = self.respire(0.07 * self.moss * pace * dt, false);
         self.moss -= r;
-        let d = (0.035 + 0.22 * (1.0 - moss_ok) + 0.2 * scorch) * self.moss * dt;
+        let d = (0.035 + 0.01 * autumn + 0.22 * (1.0 - moss_ok) + 0.2 * scorch) * self.moss * dt;
         self.moss -= d;
         self.litter += d;
         let g = self.photosynthesis(
-            0.55 * self.fern * warmth(t, 23.0, 9.0) * sat(light, 0.28) * food * fern_ok * (1.0 - self.fern / 45.0).max(0.0) * dt,
+            flush * 0.62 * self.fern * warmth(t, 23.0, 9.0) * sat(light, 0.28) * food * fern_ok * (1.0 - self.fern / 45.0).max(0.0) * dt,
         );
         self.o2_air += g;
         self.fern += g;
         let r = self.respire(0.07 * self.fern * pace * dt, false);
         self.fern -= r;
-        let d = (0.03 + 0.22 * (1.0 - fern_ok) + 0.1 * scorch) * self.fern * dt;
+        let d = (0.03 + 0.04 * autumn + 0.22 * (1.0 - fern_ok) + 0.1 * scorch) * self.fern * dt;
         self.fern -= d;
         self.litter += d;
 
@@ -332,6 +395,7 @@ impl Sim {
         self.litter -= r;
 
         self.step_krill(dt, pace);
+        self.step_bugs(dt, pace, winter);
 
         if self.day >= self.next_sample {
             self.sample();
@@ -393,6 +457,68 @@ impl Sim {
         self.krill = all;
     }
 
+    fn step_bugs(&mut self, dt: f64, pace: f64, winter: f64) {
+        let t = self.temp;
+        let wet = self.moisture();
+        let harm = 0.5 * ramp(-t, -9.0, -4.0) + 0.6 * ramp(t, 31.0, 36.0) + 0.5 * ramp(wet, 0.92, 1.0)
+            + 0.3 * ramp(winter, 0.45, 0.85); // most adults do not see spring
+        let mut all = std::mem::take(&mut self.bugs);
+        let mut count = [0; 2];
+        for b in &all {
+            count[b.kind as usize] += 1;
+        }
+        all.retain_mut(|b| {
+            b.age += dt;
+            b.rest -= dt;
+            let appetite = b.mass * warmth(t, 23.0, 9.0) * (1.0 - b.mass / 0.6).max(0.0) * dt;
+            let bite = match b.kind {
+                BugKind::Beetle => {
+                    let a = (0.9 * appetite * sat(self.litter, 2.0)).min(self.litter * 0.5);
+                    self.litter -= a;
+                    a
+                }
+                BugKind::Firefly => {
+                    // Grazing eases off when greenery is thin, so it can recover.
+                    let a = (0.9 * appetite * sat(self.fern * self.fern, 110.0)).min(self.fern * 0.5);
+                    self.fern -= a;
+                    a
+                }
+            };
+            b.mass += 0.6 * bite;
+            self.litter += 0.4 * bite;
+            b.mass -= self.respire(0.065 * b.mass * pace * dt, false);
+            let hungry = ramp(-b.mass, -0.07, -0.03);
+            let hurt = harm + 0.3 * hungry;
+            b.health = (b.health + (if hurt < 0.05 { 0.3 } else { -hurt }) * dt).min(1.0);
+            if b.mass > 0.3 && b.rest <= 0.0 && b.health > 0.6 && self.bug_eggs < 2.5 {
+                b.rest = self.rng.range(4.0, 8.0) as f64;
+                b.mass -= 0.15;
+                self.bug_eggs += 0.15;
+            }
+            let alive = b.health > 0.0 && b.age < b.lifespan;
+            if !alive {
+                self.litter += b.mass;
+            }
+            alive
+        });
+        // Eggs wait out the winter and hatch when it is mild and damp.
+        let ready = warmth(t, 22.0, 7.0) * ramp(wet, 0.15, 0.4) * ramp(-winter, -0.5, -0.2);
+        if self.bug_eggs >= 0.08 && (self.rng.f() as f64) < 1.2 * ready * self.bug_eggs * dt {
+            let kind = if self.rng.f() < 0.5 { BugKind::Beetle } else { BugKind::Firefly };
+            if count[kind as usize] < MAX_BUGS {
+                self.bug_eggs -= 0.08;
+                let b = Bug::new(kind, 0.08, &mut self.rng);
+                all.push(b);
+            }
+        }
+        // A few eggs always lie hidden in the leaf litter.
+        if self.bug_eggs < 0.2 && self.litter > 0.5 {
+            self.bug_eggs += 0.02 * dt;
+            self.litter -= 0.02 * dt;
+        }
+        self.bugs = all;
+    }
+
     fn sample(&mut self) {
         self.next_sample = self.day + 0.25;
         self.history.push(Sample {
@@ -408,25 +534,29 @@ impl Sim {
     // ---- saving ----
 
     /// Every single-number pool, in the order it is saved.
-    fn numbers(&mut self) -> [&mut f64; 25] {
+    fn numbers(&mut self) -> [&mut f64; 26] {
         let c = &mut self.ctl;
         [
             &mut self.day, &mut c.light, &mut c.day_len, &mut c.heat, &mut c.pump, &mut c.mist, &mut c.minerals,
             &mut self.co2, &mut self.o2_air, &mut self.o2_water, &mut self.nutrients, &mut self.stone,
             &mut self.algae, &mut self.weed, &mut self.moss, &mut self.fern, &mut self.detritus, &mut self.litter,
             &mut self.cysts, &mut self.pond, &mut self.soil, &mut self.vapour, &mut self.temp,
-            &mut self.next_sample, &mut self.backlog,
+            &mut self.next_sample, &mut self.backlog, &mut self.bug_eggs,
         ]
     }
 
     pub fn to_text(&mut self) -> String {
         use std::fmt::Write;
-        let mut s = format!("krillarium 1\nrng {}\npools", self.rng.0);
+        let mut s = format!("krillarium 2\nrng {}\npools", self.rng.0);
         for v in self.numbers() {
             let _ = write!(s, " {v}");
         }
         for k in &self.krill {
             let _ = write!(s, "\nkrill {} {} {} {} {} {}", k.mass, k.peak, k.age, k.lifespan, k.health, k.rest);
+        }
+        for b in &self.bugs {
+            let kind = b.kind as u8;
+            let _ = write!(s, "\nbug {kind} {} {} {} {} {}", b.mass, b.age, b.lifespan, b.health, b.rest);
         }
         for h in &self.history {
             let _ = write!(s, "\npast {} {} {}", h.krill, h.algae, h.plants);
@@ -438,11 +568,15 @@ impl Sim {
     /// Rebuild a tank from `to_text`. Anything damaged or unfamiliar gives `None`.
     pub fn from_text(text: &str) -> Option<Sim> {
         let mut lines = text.lines();
-        if lines.next()? != "krillarium 1" {
-            return None;
-        }
+        let pool_count = match lines.next()? {
+            "krillarium 1" => 25, // before there were insects
+            "krillarium 2" => 26,
+            _ => return None,
+        };
         let mut s = Sim::new(1);
         s.krill.clear();
+        s.bugs.clear();
+        s.bug_eggs = 0.0;
         s.history.clear();
         let mut pools = false;
         for line in lines {
@@ -456,7 +590,7 @@ impl Sim {
                 return None;
             }
             match kind {
-                "pools" if v.len() == 25 => {
+                "pools" if v.len() == pool_count => {
                     // Only the temperature could ever be below zero.
                     if v.iter().enumerate().any(|(i, n)| *n < 0.0 && i != 22) || v[1..7].iter().any(|n| *n > 1.0) {
                         return None;
@@ -469,8 +603,20 @@ impl Sim {
                     (k.peak, k.lifespan, k.health, k.rest) = (v[1], v[3], v[4], v[5]);
                     s.krill.push(k);
                 }
+                "bug" if v.len() == 6 && v[1] > 0.0 && s.bugs.len() < 2 * MAX_BUGS => {
+                    let kind = if v[0] == 0.0 { BugKind::Beetle } else { BugKind::Firefly };
+                    let mut b = Bug::new(kind, v[1], &mut Rng::new(s.bugs.len() as u64 + 900));
+                    (b.age, b.lifespan, b.health, b.rest) = (v[2], v[3], v[4], v[5]);
+                    s.bugs.push(b);
+                }
                 "past" if v.len() == 3 => s.history.push(Sample { krill: v[0] as f32, algae: v[1] as f32, plants: v[2] as f32 }),
                 "end" => {
+                    if pool_count == 25 {
+                        // An older tank: let eggs turn up in its leaf litter.
+                        let a = (s.litter * 0.5).min(0.8);
+                        s.litter -= a;
+                        s.bug_eggs += a;
+                    }
                     s.light_now = s.ctl.light * s.lamp();
                     return pools.then_some(s);
                 }
@@ -530,7 +676,8 @@ impl Sim {
     }
     #[cfg(test)]
     fn organic(&self) -> f64 {
-        self.algae + self.plants() + self.detritus + self.litter + self.cysts
+        self.algae + self.plants() + self.detritus + self.litter + self.cysts + self.bug_eggs
+            + self.bugs.iter().map(|b| b.mass).sum::<f64>()
             + self.krill.iter().map(|k| k.mass).sum::<f64>()
     }
     /// The four conserved totals: carbon, oxygen, nutrients, water.
@@ -625,7 +772,7 @@ mod tests {
     }
     /// A simple keeper: follows the advice once a day.
     fn tend(s: &mut Sim) {
-        let want = 20.0 - s.season();
+        let want = 20.0 - s.drift();
         s.ctl.heat = ((want - 10.0) / 24.0).clamp(0.0, 1.0);
         if s.algae > 28.0 {
             s.skim();
@@ -736,8 +883,55 @@ mod tests {
         for n in 0..text.len() - 1 {
             assert!(Sim::from_text(&text[..n]).is_none(), "accepted {n} bytes");
         }
-        for bad in ["", "hello", &text.replace("pools ", "pools NaN "), &text.replace("pools ", "pools -"), &text.replace("krillarium 1", "krillarium 9")] {
+        for bad in ["", "hello", &text.replace("pools ", "pools NaN "), &text.replace("pools ", "pools -"), &text.replace("krillarium 2", "krillarium 9")] {
             assert!(Sim::from_text(bad).is_none());
+        }
+    }
+
+    #[test]
+    fn tanks_saved_before_insects_still_open() {
+        let mut s = Sim::new(6);
+        run(&mut s, 9, |_| ());
+        // Rewrite the save as the first version would have written it.
+        s.litter += s.bug_eggs + s.bugs.iter().map(|b| b.mass).sum::<f64>();
+        s.bug_eggs = 0.0;
+        s.bugs.clear();
+        let old = s.to_text().replace("krillarium 2", "krillarium 1");
+        let old: Vec<_> = old.lines().map(|l| if l.starts_with("pools") { l.rsplit_once(' ').unwrap().0 } else { l }).collect();
+        let mut back = Sim::from_text(&old.join("\n")).unwrap();
+        assert_eq!(back.krill.len(), s.krill.len());
+        for (a, b) in s.totals().iter().zip(back.totals()) {
+            assert!((a - b).abs() < 1e-9);
+        }
+        run(&mut back, 8, tend);
+        assert!(!back.bugs.is_empty());
+    }
+
+    #[test]
+    fn insects_come_back_each_year() {
+        for seed in 1..6 {
+            let mut s = Sim::new(seed);
+            let (mut summer, mut winter) = (vec![], vec![]);
+            run(&mut s, 48 * 4, |s| {
+                tend(s);
+                match s.day % YEAR {
+                    d if (16.0..22.0).contains(&d) => summer.push(s.bugs.len()),
+                    d if (44.0..47.0).contains(&d) => winter.push(s.bugs.len()),
+                    _ => (),
+                }
+            });
+            let mean = |v: &[usize]| v.iter().sum::<usize>() as f64 / v.len() as f64;
+            assert!(mean(&summer) > 5.0 && mean(&summer) > mean(&winter) * 1.5, "seed {seed}: {} {}", mean(&summer), mean(&winter));
+        }
+    }
+
+    #[test]
+    fn seasons_turn() {
+        let mut s = Sim::new(1);
+        for (day, name) in [(0.5, "Spring"), (13.0, "Summer"), (30.0, "Autumn"), (47.9, "Winter"), (48.1, "Spring")] {
+            s.day = day;
+            assert_eq!(s.calendar().0, name);
+            assert!((s.seasons().iter().sum::<f64>() - 1.0).abs() < 1e-9);
         }
     }
 
@@ -758,7 +952,7 @@ mod tests {
     fn trace() {
         for tended in [false, true] {
             let mut s = Sim::new(2);
-            println!("day krill algae weed moss fern detr litt o2 o2min co2 nutr stone temp wet pond");
+            println!("day krill algae weed moss fern detr litt o2 o2min co2 nutr stone temp wet pond beetles fireflies eggs");
             for d in 0..300 {
                 if tended {
                     tend(&mut s);
@@ -770,8 +964,9 @@ mod tests {
                 }
                 if d % 12 == 0 {
                     println!(
-                        "{d:3} {:3} {:5.1} {:5.1} {:5.1} {:5.1} {:5.1} {:5.1} {:.2} {:.2} {:5.1} {:5.2} {:5.1} {:4.1} {:.2} {:5.1} {:?}",
-                        s.krill.len(), s.algae, s.weed, s.moss, s.fern, s.detritus, s.litter, s.oxygen(), o, s.co2, s.nutrients, s.stone, s.temp, s.moisture(), s.pond, s.mood()
+                        "{d:3} {:3} {:5.1} {:5.1} {:5.1} {:5.1} {:5.1} {:5.1} {:.2} {:.2} {:5.1} {:5.2} {:5.1} {:4.1} {:.2} {:5.1} {:3} {:3} {:.2} {:?}",
+                        s.krill.len(), s.algae, s.weed, s.moss, s.fern, s.detritus, s.litter, s.oxygen(), o, s.co2, s.nutrients, s.stone, s.temp, s.moisture(), s.pond,
+                        s.bugs.iter().filter(|b| b.kind == BugKind::Beetle).count(), s.bugs.iter().filter(|b| b.kind == BugKind::Firefly).count(), s.bug_eggs, s.mood()
                     );
                 }
             }

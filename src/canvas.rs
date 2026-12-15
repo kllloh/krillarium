@@ -86,6 +86,13 @@ impl Canvas {
     pub fn text(&mut self, s: &str, x: i32, y: i32, c: u8) -> i32 {
         self.text_big(s, x, y, c, 1)
     }
+    /// Text with a dark outline, for drawing over the picture.
+    pub fn text_over(&mut self, s: &str, x: i32, y: i32, c: u8, k: i32) {
+        for (dx, dy) in [(-1, 0), (1, 0), (0, -1), (0, 1), (1, 1), (-1, -1), (1, -1), (-1, 1)] {
+            self.text_big(s, x + dx, y + dy, INK, k);
+        }
+        self.text_big(s, x, y, c, k);
+    }
     pub fn text_right(&mut self, s: &str, right: i32, y: i32, c: u8) {
         self.text(s, right - s.len() as i32 * 6 + 1, y, c);
     }

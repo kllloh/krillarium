@@ -1,8 +1,9 @@
 //! Panel, readings and messages. Immediate mode: each call draws a widget and
 //! reports what the pointer did to it.
 
+use crate::audio::{Cue, Mix};
 use crate::canvas::*;
-use crate::scene::{Scene, VIEW_H, VIEW_W};
+use crate::scene::{paint_weather, Scene, VIEW_H, VIEW_W};
 use crate::sim::{Mood, Sim};
 
 pub const PANEL_W: i32 = 168;
@@ -16,7 +17,19 @@ pub struct Pointer {
     pub y: i32,
     pub down: bool,
     pub pressed: bool,
+    /// Wheel movement: above zero zooms in.
+    pub wheel: f32,
 }
+
+/// A press on the globe that may turn out to be a tap or a drag.
+struct Grab {
+    from: (i32, i32),
+    cam: (f32, f32),
+    moved: bool,
+}
+
+const MAX_ZOOM: i32 = 6;
+const CENTRE: (f32, f32) = (VIEW_W as f32 / 2.0, VIEW_H as f32 / 2.0);
 
 pub struct App {
     pub sim: Sim,
@@ -32,6 +45,17 @@ pub struct App {
     clock: f32,
     /// Set when something worth saving at once has happened.
     pub changed: bool,
+    /// Sounds to play this frame.
+    pub cues: Vec<Cue>,
+    pub sound: bool,
+    zoom: f32,
+    zoom_to: i32,
+    /// Picture point at the middle of the view.
+    cam: (f32, f32),
+    /// While zooming: this offset from the middle stays on this picture point.
+    anchor: Option<((f32, f32), (f32, f32))>,
+    grab: Option<Grab>,
+    wheel_rest: f32,
 }
 
 impl App {
@@ -49,18 +73,31 @@ impl App {
             confirm: 0.0,
             clock: 0.0,
             changed: false,
+            cues: vec![],
+            sound: true,
+            zoom: 1.0,
+            zoom_to: 1,
+            cam: CENTRE,
+            anchor: None,
+            grab: None,
+            wheel_rest: 0.0,
         }
     }
 
     /// The whole tank as text: the landscape's seed, then the ecosystem.
     pub fn to_text(&mut self) -> String {
-        format!("seed {}\n{}", self.seed, self.sim.to_text())
+        format!("seed {}\nsound {}\n{}", self.seed, self.sound as u8, self.sim.to_text())
     }
     pub fn from_text(text: &str) -> Option<Self> {
         let (first, rest) = text.split_once('\n')?;
         let seed = first.strip_prefix("seed ")?.parse().ok()?;
+        // Saves from before there was sound go straight on to the ecosystem.
+        let (sound, rest) = match rest.strip_prefix("sound ") {
+            Some(r) => r.split_once('\n').map(|(on, r)| (on != "0", r))?,
+            None => (true, rest),
+        };
         let sim = Sim::from_text(rest)?;
-        let mut app = App { sim, ..App::new(seed) };
+        let mut app = App { sim, sound, ..App::new(seed) };
         app.say("Welcome back. The tank waited for you.");
         Some(app)
     }
@@ -82,6 +119,8 @@ impl App {
     pub fn update(&mut self, dt: f32) {
         self.clock += dt;
         self.confirm -= dt;
+        self.wheel_rest -= dt;
+        self.ease_zoom(dt);
         if let Some(n) = &mut self.note {
             n.1 -= dt;
             if n.1 <= 0.0 {
@@ -93,6 +132,72 @@ impl App {
             // Creatures hurry a little in time-lapse, but stay watchable.
             self.scene.animate(&mut self.sim, dt * self.speed.sqrt().min(1.8), self.speed);
         }
+    }
+
+    fn ease_zoom(&mut self, dt: f32) {
+        let goal = self.zoom_to as f32;
+        self.zoom += (goal - self.zoom) * (dt * 12.0).min(1.0);
+        // Settle on a whole number so that pixels end up square and even.
+        if (self.zoom - goal).abs() < 0.02 {
+            self.zoom = goal;
+        }
+        if let Some((off, pic)) = self.anchor {
+            self.cam = (pic.0 - off.0 / self.zoom, pic.1 - off.1 / self.zoom);
+            if self.zoom == goal {
+                self.anchor = None;
+            }
+        }
+    }
+
+    /// Zoom one step in or out, keeping the point at `off` (measured from the
+    /// middle of the view) where it is.
+    pub fn zoom_by(&mut self, step: i32, off: (f32, f32)) {
+        let to = (self.zoom_to + step).clamp(1, MAX_ZOOM);
+        if to != self.zoom_to {
+            self.zoom_to = to;
+            self.anchor = Some((off, (self.cam.0 + off.0 / self.zoom, self.cam.1 + off.1 / self.zoom)));
+        }
+    }
+    pub fn zoom_out_fully(&mut self) {
+        self.zoom_by(-MAX_ZOOM, (0.0, 0.0));
+    }
+    /// Move the view, in screen pixels.
+    pub fn pan(&mut self, dx: f32, dy: f32) {
+        self.cam = (self.cam.0 + dx / self.zoom, self.cam.1 + dy / self.zoom);
+    }
+    /// Two fingers are down, so this is not a tap or a drag.
+    pub fn forget_press(&mut self) {
+        self.grab = None;
+    }
+    pub fn toggle_sound(&mut self) {
+        self.sound = !self.sound;
+        self.changed = true;
+    }
+
+    /// How loud each ambient layer should be right now.
+    pub fn mix(&self) -> Mix {
+        if !self.sound {
+            return Mix::default();
+        }
+        let s = &self.sim;
+        let [spring, summer, autumn, winter] = s.seasons().map(|v| v as f32);
+        let night = self.scene.darkness();
+        let insects = (s.bugs.len() as f32 / 12.0).min(1.0);
+        let pond = (s.pond as f32 / 80.0).min(1.2);
+        let hush = if s.krill.is_empty() { 0.5 } else { 1.0 };
+        let chord = |w: f32| w * 0.42 * hush;
+        [
+            chord(spring),
+            chord(summer),
+            chord(autumn),
+            chord(winter),
+            0.30 * pond,
+            0.50 * s.ctl.pump as f32,
+            0.45 * s.ctl.mist as f32,
+            0.40 * night * insects * (0.3 + 0.7 * summer + 0.3 * autumn),
+            0.45 * (1.0 - night) * (spring + 0.4 * summer),
+            0.5 * winter + 0.15 * autumn,
+        ]
     }
 
     fn over(&self, x: i32, y: i32, w: i32, h: i32) -> bool {
@@ -109,25 +214,58 @@ impl App {
         }
         cv.px.fill(INK);
         let room = cv.w - PANEL_W;
-        let (sx, sy) = ((room - VIEW_W) / 2, (cv.h - VIEW_H) / 2);
 
         // A pale disc behind the tank follows the time of day.
         let hour = self.sim.day.fract() as f32;
         let angle = (hour - 0.25) * std::f32::consts::TAU;
-        let (mx, my) = (room / 2 - (angle.cos() * room as f32 * 0.36) as i32, cv.h / 2 - (angle.sin() * cv.h as f32 * 0.40) as i32);
-        cv.disc(mx, my, 34, NIGHT);
+        let (mx, my) = (room / 2 - (angle.cos() * room as f32 * 0.44) as i32, cv.h / 2 - (angle.sin() * cv.h as f32 * 0.29) as i32);
+        cv.disc(mx, my, 30, NIGHT);
 
-        self.scene.draw(&self.sim, cv, sx, sy);
-        self.header(cv);
-        self.panel(cv, room);
-        self.messages(cv, sy);
-        if ptr.pressed && ptr.x < room {
-            self.scene.tap((ptr.x - sx) as f32, (ptr.y - sy) as f32, &mut self.sim);
+        paint_weather(cv, room, self.scene.time, self.sim.seasons());
+
+        let mid = (room as f32 / 2.0, cv.h as f32 / 2.0);
+        let off = (ptr.x as f32 - mid.0, ptr.y as f32 - mid.1);
+        let on_globe = ptr.x < room && !self.over(room - 130, cv.h - 22, 130, 22);
+        if ptr.wheel != 0.0 && ptr.x < room && self.wheel_rest <= 0.0 {
+            self.zoom_by(if ptr.wheel > 0.0 { 1 } else { -1 }, off);
+            self.wheel_rest = 0.12;
         }
+        if ptr.pressed && on_globe {
+            self.grab = Some(Grab { from: (ptr.x, ptr.y), cam: self.cam, moved: false });
+        }
+        if let Some(g) = &mut self.grab {
+            let d = ((ptr.x - g.from.0) as f32, (ptr.y - g.from.1) as f32);
+            g.moved |= d.0.abs().max(d.1.abs()) > 4.0;
+            if ptr.down && g.moved && self.zoom > 1.0 {
+                self.cam = (g.cam.0 - d.0 / self.zoom, g.cam.1 - d.1 / self.zoom);
+                self.anchor = None;
+            }
+            if !ptr.down {
+                if !g.moved {
+                    let at = (self.cam.0 + off.0 / self.zoom, self.cam.1 + off.1 / self.zoom);
+                    if self.scene.tap(at.0, at.1, &mut self.sim) {
+                        self.cues.extend([Cue::Glass, Cue::Plip]);
+                    }
+                }
+                self.grab = None;
+            }
+        }
+        // Keep the globe in view. At the widest view this centres it.
+        let slack = |view: f32, half: f32| (view / 2.0 - half / self.zoom).max(0.0);
+        let (lx, ly) = (slack(VIEW_W as f32, mid.0), slack(VIEW_H as f32, mid.1));
+        self.cam.0 = self.cam.0.clamp(CENTRE.0 - lx, CENTRE.0 + lx);
+        self.cam.1 = self.cam.1.clamp(CENTRE.1 - ly, CENTRE.1 + ly);
+
+        self.scene.paint(&self.sim);
+        self.scene.show(cv, room, mid, self.cam, self.zoom);
+        self.header(cv);
+        self.stage_buttons(cv, room);
+        self.panel(cv, room);
+        self.messages(cv);
     }
 
     fn header(&mut self, cv: &mut Canvas) {
-        cv.text_big("KRILLARIUM", 10, 9, FOAM, 2);
+        cv.text_over("KRILLARIUM", 10, 9, FOAM, 2);
         let (word, c) = match self.sim.mood() {
             Mood::Thriving => ("Thriving", LEAF),
             Mood::Stable => ("Stable", AQUA),
@@ -136,14 +274,35 @@ impl App {
             Mood::Silent => ("Silent", ROSE),
         };
         let hour = (self.sim.day.fract() * 24.0) as i32;
-        cv.text(&format!("Day {}  {hour:02}:00", self.sim.day as i32 + 1), 10, 30, AQUA);
-        cv.rect(10, 43, 5, 5, c);
-        cv.text(word, 19, 42, c);
+        let (season, n) = self.sim.calendar();
+        cv.text_over(&format!("Day {}  {hour:02}:00", self.sim.day as i32 + 1), 10, 30, AQUA, 1);
+        cv.text_over(&format!("{season} {n}/12"), 10, 42, FOAM, 1);
+        cv.rect(9, 54, 7, 7, INK);
+        cv.rect(10, 55, 5, 5, c);
+        cv.text_over(word, 19, 54, c, 1);
     }
 
-    fn messages(&mut self, cv: &mut Canvas, sy: i32) {
-        // The empty corner under the tank's left edge.
-        let y = (sy + VIEW_H - 66).min(cv.h - 66);
+    /// Zoom and sound, in the empty corner below the globe.
+    fn stage_buttons(&mut self, cv: &mut Canvas, room: i32) {
+        let (x, y) = (room - 126, cv.h - 20);
+        if self.button(cv, x, y, 16, "-", false, Some("Zoom out. The mouse wheel works too.")) {
+            self.zoom_by(-1, (0.0, 0.0));
+        }
+        if self.button(cv, x + 18, y, 34, &format!("{}%", self.zoom_to * 100), false, Some("Drag to look around. Press to see it all.")) {
+            self.zoom_out_fully();
+        }
+        if self.button(cv, x + 54, y, 16, "+", false, Some("Zoom in. The mouse wheel works too.")) {
+            self.zoom_by(1, (0.0, 0.0));
+        }
+        let label = if self.sound { "Sound" } else { "Muted" };
+        if self.button(cv, x + 76, y, 44, label, self.sound, Some("Turn the ambient sound on or off.")) {
+            self.sound = !self.sound;
+        }
+    }
+
+    fn messages(&mut self, cv: &mut Canvas) {
+        // The empty corner below the globe's left side.
+        let y = cv.h - 72;
         let silent = self.sim.silent();
         let (text, c) = if let Some(h) = self.hint {
             (h.to_string(), AQUA)
@@ -155,16 +314,16 @@ impl App {
             let tips = self.sim.advice();
             match tips.get((self.clock / 5.0) as usize % tips.len().max(1)) {
                 Some(t) => (t.to_string(), CORAL),
-                None => ("All is in balance.".into(), TEAL),
+                None => ("All is in balance.".into(), AQUA),
             }
         };
-        // Lines may grow longer further down, where the tank edge falls away.
+        // Lines may grow longer further down, where the globe curves away.
         let mut width = 14;
         let mut rest = text;
         let mut row = 0;
         while !rest.is_empty() && row < 6 {
             let first = wrap(&rest, width).remove(0);
-            cv.text(&first, 10, y + row * 11, c);
+            cv.text_over(&first, 10, y + row * 11, c, 1);
             rest = rest[first.len()..].trim_start().to_string();
             width += 3;
             row += 1;
@@ -260,6 +419,9 @@ impl App {
         let half = (w - 4) / 2;
         if self.button(cv, x, y, half, "Skim algae", false, Some("Scoop out a third of the algae and bury it on land.")) {
             let ok = self.sim.skim();
+            if ok {
+                self.cues.push(Cue::Splash);
+            }
             self.say(if ok { "Algae skimmed and buried." } else { "The water is already clear." });
         }
         if self.button(cv, x + half + 4, y, half, "Prune", false, Some("Trim all plants. Clippings rot and free nutrients.")) {
@@ -269,7 +431,11 @@ impl App {
         y += 18;
         let eggs = (self.sim.cysts / 0.06 + 1e-6) as i32;
         if self.button(cv, x, y, half, &format!("Hatch {eggs}"), false, Some("Wake up to 8 dormant krill eggs. Krill lay more as they breed.")) {
-            match self.sim.hatch() {
+            let born = self.sim.hatch();
+            if born > 0 {
+                self.cues.push(Cue::Chime);
+            }
+            match born {
                 0 => self.say("No eggs are ready."),
                 1 => self.say("1 krill hatched."),
                 n => self.say(format!("{n} krill hatched.")),
@@ -278,8 +444,8 @@ impl App {
         let sure = self.confirm > 0.0;
         if self.button(cv, x + half + 4, y, half, if sure { "Sure?" } else { "New tank" }, sure, Some("Seal a fresh tank. This one is lost.")) {
             if sure || self.sim.silent() {
-                let (speed, seed) = (self.resume, self.seed + 1);
-                *self = App::new(seed);
+                let (speed, seed, sound) = (self.resume, self.seed + 1, self.sound);
+                *self = App { sound, ..App::new(seed) };
                 self.set_speed(speed);
                 self.changed = true;
                 return;
@@ -297,7 +463,8 @@ impl App {
         self.gauge(cv, y + 44, "Algae", format!("{:.1}", s.algae), s.algae / 50.0, (0.016, 0.6));
         self.gauge(cv, y + 55, "Plants", format!("{:.0}", s.plants()), s.plants() / 80.0, (0.15, 99.0));
         self.gauge(cv, y + 66, "Krill", format!("{}", s.krill.len()), s.krill.len() as f64 / 80.0, (0.06, 99.0));
-        y += 80;
+        self.gauge(cv, y + 77, "Bugs", format!("{}", s.bugs.len()), s.bugs.len() as f64 / 40.0, (0.0, 99.0));
+        y += 91;
 
         // The last hundred days or so: krill, algae and plants.
         let gh = 38;
@@ -323,8 +490,8 @@ mod tests {
     use super::*;
 
     fn click(app: &mut App, cv: &mut Canvas, x: i32, y: i32) {
-        app.draw(cv, Pointer { x, y, down: true, pressed: true });
-        app.draw(cv, Pointer { x, y, down: false, pressed: false });
+        app.draw(cv, Pointer { x, y, down: true, pressed: true, wheel: 0.0 });
+        app.draw(cv, Pointer { x, y, down: false, pressed: false, wheel: 0.0 });
     }
 
     #[test]
@@ -357,8 +524,43 @@ mod tests {
         app.sim.advance(8.0);
         let back = App::from_text(&app.to_text()).unwrap();
         assert_eq!(back.seed, 77);
+        app.toggle_sound();
+        let quiet = App::from_text(&app.to_text()).unwrap();
+        assert!(back.sound && !quiet.sound && quiet.mix() == Mix::default());
+        assert!(App::from_text(&app.to_text().replace("sound 0\n", "")).unwrap().sound);
         assert_eq!(back.sim.krill.len(), app.sim.krill.len());
         assert!(App::from_text("seed x\n").is_none());
+    }
+
+    #[test]
+    fn zoom_keeps_the_point_under_the_pointer() {
+        let mut app = App::new(1);
+        let mut cv = Canvas::new(640, 360);
+        let (x, y) = (300, 210);
+        let under = |a: &App| (a.cam.0 + (x as f32 - 236.0) / a.zoom, a.cam.1 + (y as f32 - 180.0) / a.zoom);
+        let before = under(&app);
+        for _ in 0..3 {
+            app.draw(&mut cv, Pointer { x, y, wheel: 1.0, ..Default::default() });
+            (0..60).for_each(|_| app.update(1.0 / 60.0));
+        }
+        app.draw(&mut cv, Pointer { x, y, ..Default::default() });
+        assert_eq!(app.zoom, 4.0);
+        let after = under(&app);
+        assert!((before.0 - after.0).abs() < 0.6 && (before.1 - after.1).abs() < 0.6, "{before:?} {after:?}");
+        // Dragging moves the view and is not a tap.
+        app.cues.clear();
+        let cam = app.cam;
+        app.draw(&mut cv, Pointer { x, y, down: true, pressed: true, wheel: 0.0 });
+        app.draw(&mut cv, Pointer { x: x - 40, y, down: true, ..Default::default() });
+        app.draw(&mut cv, Pointer { x: x - 40, y, ..Default::default() });
+        assert!((app.cam.0 - cam.0 - 10.0).abs() < 0.1 && app.cues.is_empty());
+        // Zooming right out centres the globe again.
+        app.zoom_out_fully();
+        (0..90).for_each(|_| app.update(1.0 / 60.0));
+        app.draw(&mut cv, Pointer::default());
+        assert!(app.zoom == 1.0 && app.cam == CENTRE);
+        click(&mut app, &mut cv, x, y);
+        assert!(app.cues.contains(&Cue::Glass));
     }
 
     #[test]

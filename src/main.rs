@@ -1,3 +1,4 @@
+mod audio;
 mod canvas;
 mod save;
 mod scene;
@@ -37,6 +38,14 @@ async fn run() {
     let mut rgba = vec![];
     let mut tex: Option<mq::Texture2D> = None;
     let mut full = false;
+    let mut pinch: Option<f32> = None;
+    // Sounds are made in the background; the tank is silent until they arrive.
+    let audio = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let arriving = audio.clone();
+    macroquad::experimental::coroutines::start_coroutine(async move {
+        let loaded = audio::Audio::load().await;
+        *arriving.lock().unwrap() = loaded;
+    });
     loop {
         let dpi = mq::screen_dpi_scale();
         let (pw, ph) = (mq::screen_width() * dpi, mq::screen_height() * dpi);
@@ -55,7 +64,40 @@ async fn run() {
             y: (my * dpi / scale) as i32,
             down: mq::is_mouse_button_down(mq::MouseButton::Left),
             pressed: mq::is_mouse_button_pressed(mq::MouseButton::Left),
+            wheel: mq::mouse_wheel().1,
         };
+        // Two fingers: spread to zoom in, pinch to zoom out.
+        match mq::touches()[..] {
+            [ref a, ref b, ..] => {
+                app.forget_press();
+                let apart = a.position.distance(b.position).max(1.0);
+                let start = *pinch.get_or_insert(apart);
+                if !(0.75..1.33).contains(&(apart / start)) {
+                    let mid = (a.position + b.position) * 0.5 * dpi / scale;
+                    let off = (mid.x - (w - ui::PANEL_W) as f32 / 2.0, mid.y - h as f32 / 2.0);
+                    app.zoom_by(if apart > start { 1 } else { -1 }, off);
+                    pinch = Some(apart);
+                }
+            }
+            _ => pinch = None,
+        }
+        for (keys, step) in [([mq::KeyCode::Equal, mq::KeyCode::KpAdd], 1), ([mq::KeyCode::Minus, mq::KeyCode::KpSubtract], -1)] {
+            if keys.into_iter().any(mq::is_key_pressed) {
+                app.zoom_by(step, (0.0, 0.0));
+            }
+        }
+        if mq::is_key_pressed(mq::KeyCode::Key0) {
+            app.zoom_out_fully();
+        }
+        if mq::is_key_pressed(mq::KeyCode::M) {
+            app.toggle_sound();
+        }
+        for (key, dx, dy) in [(mq::KeyCode::Left, -1.0, 0.0), (mq::KeyCode::Right, 1.0, 0.0), (mq::KeyCode::Up, 0.0, -1.0), (mq::KeyCode::Down, 0.0, 1.0)] {
+            if mq::is_key_down(key) {
+                let d = 260.0 * mq::get_frame_time().min(0.1);
+                app.pan(dx * d, dy * d);
+            }
+        }
         if mq::is_key_pressed(mq::KeyCode::Space) {
             app.toggle_pause();
         }
@@ -71,6 +113,15 @@ async fn run() {
 
         app.update(mq::get_frame_time().min(0.1));
         app.draw(&mut cv, ptr);
+        if let Some(a) = audio.lock().unwrap().as_mut() {
+            a.update(app.mix(), mq::get_frame_time().min(0.1));
+            for cue in app.cues.drain(..) {
+                if app.sound {
+                    a.play(cue);
+                }
+            }
+        }
+        app.cues.clear();
         since_save += mq::get_frame_time();
         if app.changed || (since_save > 3.0 && app.speed > 0.0) {
             save::store(&app.to_text());
@@ -120,6 +171,10 @@ fn shot() {
     app.sim.advance((days as f64 - 0.2).max(0.0));
     for _ in 0..360 {
         app.update(1.0 / 60.0);
+    }
+    for _ in 1..get("--zoom").map_or(1, |z| z.parse().unwrap()) {
+        app.zoom_by(1, get("--at").and_then(|a| a.split_once(',').map(|(x, y)| (x.parse().unwrap(), y.parse().unwrap()))).unwrap_or((0.0, 0.0)));
+        (0..60).for_each(|_| app.update(1.0 / 60.0));
     }
     let mut cv = Canvas::new((pw + k - 1) / k, (ph + k - 1) / k);
     app.draw(&mut cv, Pointer { x: -1, y: -1, ..Default::default() });

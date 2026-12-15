@@ -1,20 +1,31 @@
 # Krillarium
 
-A sealed pixel-art terrarium of tiny krill and plants. Nothing goes in and nothing comes out. Keep it in balance, or watch it fall silent.
+A sealed pixel-art globe of tiny krill, insects and plants. Nothing goes in and nothing comes out. Keep it in balance, or watch it fall silent.
 
 **[Play in your browser](https://kllloh.github.io/krillarium/)**
 
-![A glass tank, half pond and half mossy bank, with coral krill swimming among waterweed](docs/screenshot.png)
+![A glass globe, half pond and half mossy bank, with coral krill swimming among waterweed](docs/screenshot.png)
 
 ## How it works
 
-Carbon, oxygen, nutrients and water are never created or destroyed. They only move between the air, pond, soil, plants, krill and rot. Blooms and crashes are not scripted; they come out of those flows.
+Carbon, oxygen, nutrients and water are never created or destroyed. They only move between the air, pond, soil, plants, krill, insects and rot. Blooms and crashes are not scripted; they come out of those flows.
 
 - Algae feed the krill, but too much shades the waterweed.
 - Plants make oxygen by day and use it at night.
 - Waste rots into nutrients, and rotting uses oxygen.
 - Warm water holds less oxygen and makes everything hungrier.
-- Room temperature drifts with a 48-day season, so a setting that was right last month may not be right now.
+- Beetles eat fallen litter. Fireflies sip from the ferns and glow after dark.
+
+### Seasons
+
+A year lasts 48 days, 12 for each season. The room warms and cools, so a heater setting that was right last month may not be right now.
+
+| Season | What changes |
+| --- | --- |
+| Spring | Land plants grow faster, flowers open and insect eggs hatch. |
+| Summer | Hottest. Warm water holds less oxygen. |
+| Autumn | Ferns turn and drop their leaves, which rot into nutrients. |
+| Winter | Coldest. Growth slows, snow settles and most insects die, leaving eggs for spring. |
 
 ## Controls
 
@@ -29,7 +40,18 @@ Carbon, oxygen, nutrients and water are never created or destroyed. They only mo
 | Prune | Cuts plants back and frees their nutrients. |
 | Hatch | Wakes dormant krill eggs. This is your second chance after a crash. |
 
-Tap the glass to startle the krill. Hover over any control for a hint. `Space` pauses, `1` `2` `3` set the speed, `F` goes full screen.
+Tap the glass to startle whatever is near. Hover over any control for a hint.
+
+| Input | What it does |
+| --- | --- |
+| Mouse wheel, pinch, `+` `-` | Zoom from 100% to 600% |
+| Drag, arrow keys | Look around when zoomed in |
+| `0` | See the whole globe |
+| `Space`, `1` `2` `3` | Pause and speed |
+| `M` | Sound on or off |
+| `F` | Full screen |
+
+The ambient sound is synthesised when the game starts, and it follows the tank: chords change with the season, and the pump, mist, crickets, birds and wind come and go. Browsers stay silent until your first click.
 
 The tank saves itself every few seconds and pauses while you are away. The web version keeps it in that browser, and the desktop version in your app data folder (`%APPDATA%\krillarium` on Windows). **New tank** replaces it.
 
@@ -50,7 +72,7 @@ cargo build --release --target wasm32-unknown-unknown
 cp target/wasm32-unknown-unknown/release/krillarium.wasm docs/
 ```
 
-`docs/gl.js` is the browser loader from [miniquad](https://github.com/not-fl3/miniquad).
+`docs/gl.js` is the browser loader from [miniquad](https://github.com/not-fl3/miniquad), and `docs/audio.js` comes from [quad-snd](https://github.com/not-fl3/quad-snd).
 
 ## The look
 
@@ -59,7 +81,8 @@ The picture is drawn in software onto a small canvas, 640x360 or a little larger
 | File | Contents |
 | --- | --- |
 | `src/sim.rs` | The ecosystem, with no drawing |
-| `src/scene.rs` | The tank, water, light and creatures |
+| `src/scene.rs` | The globe, water, light, weather and creatures |
+| `src/audio.rs` | The sound generator |
 | `src/canvas.rs` | Palette, pixels and font |
 | `src/save.rs`, `docs/save.js` | Where the saved tank is kept |
 | `src/ui.rs` | Panel, readings and messages |
