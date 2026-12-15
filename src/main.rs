@@ -7,6 +7,7 @@ mod save;
 mod scene;
 mod shaders;
 mod sim;
+mod stats;
 mod ui;
 
 use canvas::Canvas;
@@ -181,6 +182,9 @@ async fn run() {
         if mq::is_key_pressed(mq::KeyCode::Key0) {
             app.zoom_out_fully();
         }
+        if mq::is_key_pressed(mq::KeyCode::Escape) {
+            app.close_card();
+        }
         if mq::is_key_pressed(mq::KeyCode::M) {
             app.toggle_sound();
         }
@@ -262,6 +266,10 @@ async fn shot(mut screen: Screen, path: &str) {
     }
     if arg("--do").is_some() {
         (0..16).for_each(|_| app.update(1.0 / 60.0));
+    }
+    if let Some(what) = arg("--pick") {
+        assert!(app.inspect_any(&what), "no {what} in sight");
+        (0..40).for_each(|_| app.update(1.0 / 60.0));
     }
     // The window may need a moment to reach its full size.
     for _ in 0..4 {

@@ -3,9 +3,10 @@
 
 use crate::audio::{Cue, Mix};
 use crate::canvas::*;
-use crate::gfx::Frame;
+use crate::gfx::{Frame, Look, Spark, VIEW};
 use crate::scene::{Flourish, Scene, RS, VIEW_H, VIEW_W};
-use crate::sim::{Mood, Sim};
+use crate::sim::{Mood, Sample, Sim};
+use crate::stats::{self, Subject};
 
 pub const PANEL_W: f32 = 172.0;
 /// Real seconds per day at normal speed.
@@ -28,6 +29,18 @@ struct Grab {
     cam: (f32, f32),
     moved: bool,
 }
+
+/// The animal or plant whose card is open.
+struct Watch {
+    who: Subject,
+    /// The card sits on the side away from what it describes.
+    right: bool,
+    tall: f32,
+    /// It had reached old age when last seen.
+    aged: bool,
+}
+const CARD_W: f32 = 126.0;
+const CARD_Y: f32 = 84.0;
 
 const MAX_ZOOM: i32 = 6;
 const CENTRE: (f32, f32) = (VIEW_W / 2.0, VIEW_H / 2.0);
@@ -57,6 +70,9 @@ pub struct App {
     anchor: Option<((f32, f32), (f32, f32))>,
     grab: Option<Grab>,
     wheel_rest: f32,
+    watch: Option<Watch>,
+    /// How far the globe has moved over to make room for the card.
+    aside: f32,
 }
 
 impl App {
@@ -69,7 +85,7 @@ impl App {
             seed,
             ptr: Pointer::default(),
             dragging: None,
-            note: Some(("The seal is set. Tap the glass to say hello.".into(), 9.0)),
+            note: Some(("The seal is set. Click any animal or plant to see how it is.".into(), 9.0)),
             hint: None,
             confirm: 0.0,
             clock: 0.0,
@@ -82,6 +98,8 @@ impl App {
             anchor: None,
             grab: None,
             wheel_rest: 0.0,
+            watch: None,
+            aside: 0.0,
         }
     }
 
@@ -122,6 +140,7 @@ impl App {
         self.confirm -= dt;
         self.wheel_rest -= dt;
         self.ease_zoom(dt);
+        self.aside += (self.watch.is_some() as u8 as f32 - self.aside) * (dt * 7.0).min(1.0);
         if let Some(n) = &mut self.note {
             n.1 -= dt;
             if n.1 <= 0.0 {
@@ -169,6 +188,32 @@ impl App {
     pub fn forget_press(&mut self) {
         self.grab = None;
     }
+    pub fn close_card(&mut self) {
+        self.watch = None;
+    }
+    /// Open the card for whatever is at a picture point.
+    fn inspect(&mut self, x: f32, y: f32) -> bool {
+        self.watch = self.scene.pick(x, y, self.zoom, &self.sim).map(|who| Watch { who, right: false, tall: 130.0, aged: false });
+        let Some(w) = &mut self.watch else { return false };
+        if let Some((p, _)) = self.scene.around(w.who, &self.sim) {
+            // Seen whole, the globe moves aside instead.
+            w.right = self.zoom_to > 1 && (Scene::picture(p).x - self.cam.0) * self.zoom < -60.0;
+            self.scene.greet(p);
+        }
+        true
+    }
+    /// Search the picture for a kind of thing and open its card.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn inspect_any(&mut self, title: &str) -> bool {
+        let spots = (0..110 * 120).map(|i| ((i % 110) as f32 * 3.0, (i / 110) as f32 * 3.0));
+        for (x, y) in spots {
+            let found = self.scene.pick(x, y, self.zoom, &self.sim).and_then(|s| stats::card(&self.sim, &self.scene, s));
+            if found.is_some_and(|c| c.title.eq_ignore_ascii_case(title)) {
+                return self.inspect(x, y);
+            }
+        }
+        false
+    }
     pub fn toggle_sound(&mut self) {
         self.sound = !self.sound;
         self.changed = true;
@@ -214,9 +259,13 @@ impl App {
             self.dragging = None;
         }
         let room = cv.w - PANEL_W;
-        let mid = (room / 2.0, cv.h / 2.0);
+        let space = room / 2.0 - RS;
+        let want = (CARD_W + 10.0 - space).clamp(0.0, (space - 6.0).max(0.0));
+        let toward = if self.watch.as_ref().is_some_and(|w| w.right) { -1.0 } else { 1.0 };
+        let mid = (room / 2.0 + want * self.aside * toward, cv.h / 2.0);
         let off = (ptr.x - mid.0, ptr.y - mid.1);
-        let on_globe = ptr.x < room && !self.over(room - 134.0, cv.h - 26.0, 134.0, 26.0);
+        let on_card = self.watch.as_ref().is_some_and(|w| self.over(card_x(w.right, room), CARD_Y, CARD_W, w.tall));
+        let on_globe = ptr.x < room && !on_card && !self.over(room - 134.0, cv.h - 26.0, 134.0, 26.0);
         if ptr.wheel != 0.0 && ptr.x < room && self.wheel_rest <= 0.0 {
             self.zoom_by(if ptr.wheel > 0.0 { 1 } else { -1 }, off);
             self.wheel_rest = 0.12;
@@ -234,7 +283,10 @@ impl App {
             if !ptr.down {
                 if !g.moved {
                     let at = (self.cam.0 + off.0 / self.zoom, self.cam.1 + off.1 / self.zoom);
-                    if self.scene.tap(at.0, at.1, &mut self.sim) {
+                    // Something living opens its card. Anywhere else is the glass.
+                    if self.inspect(at.0, at.1) {
+                        self.cues.push(Cue::Plip);
+                    } else if self.scene.tap(at.0, at.1, &mut self.sim) {
                         self.cues.extend([Cue::Glass, Cue::Plip]);
                     }
                 }
@@ -243,19 +295,21 @@ impl App {
         }
         // Keep the globe in view. At the widest view this centres it.
         let slack = |view: f32, half: f32| (view / 2.0 - half / self.zoom).max(0.0);
-        let (lx, ly) = (slack(VIEW_W, mid.0), slack(VIEW_H, mid.1));
+        let (lx, ly) = (slack(VIEW_W, room / 2.0), slack(VIEW_H, mid.1));
         self.cam.0 = self.cam.0.clamp(CENTRE.0 - lx, CENTRE.0 + lx);
         self.cam.1 = self.cam.1.clamp(CENTRE.1 - ly, CENTRE.1 + ly);
 
         self.header(cv);
         self.stage_buttons(cv, room);
         self.panel(cv, room);
+        let ring = self.card(cv, room);
         self.messages(cv);
 
         // The sun crosses behind the globe by day, the moon by night.
         let angle = (self.sim.day.fract() as f32 - 0.25) * std::f32::consts::TAU;
         let up = if angle.sin() >= 0.0 { 1.0 } else { -1.0 };
         let mut f = self.scene.frame(&self.sim);
+        f.sparks[3].extend(ring);
         f.sun = (-angle.cos() * up * 1.32, angle.sin() * up * 1.20 - 0.42, up.max(0.0));
         f.half = (cv.w / 2.0 / self.zoom / RS, cv.h / 2.0 / self.zoom / RS);
         let x = self.cam.0 + (cv.w / 2.0 - mid.0) / self.zoom;
@@ -281,6 +335,49 @@ impl App {
         cv.dot(17.0, 67.0, 5.0, INK);
         cv.dot(17.0, 67.0, 3.6, c);
         cv.text_over(word, 25.0, 63.5, 10.0, c);
+    }
+
+    /// The open card. Returns the ring around what it describes.
+    fn card(&mut self, cv: &mut Canvas, room: f32) -> Option<Spark> {
+        let w = self.watch.as_mut()?;
+        let found = self.scene.around(w.who, &self.sim).zip(stats::card(&self.sim, &self.scene, w.who));
+        let Some(((p, size), c)) = found else {
+            let what = match w.who {
+                _ if w.aged => "It died of old age, and will feed the next ones.",
+                Subject::Krill(_) | Subject::Bug(_) => "It did not survive.",
+                _ => "It has died back.",
+            };
+            self.watch = None;
+            self.say(what);
+            return None;
+        };
+        w.aged = stats::aged(&self.sim, w.who);
+        let lines = wrap(c.line, 25);
+        let (x, y) = (card_x(w.right, room), CARD_Y);
+        let tall = 48.0 + c.rows.len() as f32 * 11.5 + lines.len() as f32 * 10.5;
+        w.tall = tall;
+        cv.card(x, y, CARD_W, tall, 10.0, [CARD[0], CARD[1], CARD[2], 0.95], INK, 1.8, 0.18);
+        let (l, r) = (x + 11.0, x + CARD_W - 11.0);
+        cv.text(c.title, l, y + 10.0, 12.5, FOAM, Align::Left);
+        cv.text(&c.sub, l, y + 23.5, 8.2, AQUA, Align::Left);
+        let close = self.button(cv, r - 12.0, y + 7.0, 15.0, "\u{00d7}", false, Some("Close this card. Escape works too."));
+        let mut at = y + 38.0;
+        for row in &c.rows {
+            cv.text(row.name, l, at, 8.2, if row.fine { AQUA } else { CORAL }, Align::Left);
+            cv.text(&row.value, r, at, 8.2, if row.fine { FOAM } else { CORAL }, Align::Right);
+            bar(cv, l + 34.0, at + 2.9, 32.0, None, row.fill, row.fine);
+            at += 11.5;
+        }
+        for (i, t) in lines.iter().enumerate() {
+            cv.text(t, l, at + 3.0 + i as f32 * 10.5, 8.2, if c.happy { FOAM } else { CORAL }, Align::Left);
+        }
+        if close {
+            self.watch = None;
+            return None;
+        }
+        // Drawn on the near side so that nothing covers it.
+        let beat = 1.0 + 0.05 * (self.clock * 4.0).sin();
+        Some(Spark::new(Look::Ring, p + VIEW * (1.05 - p.dot(VIEW)), size * 1.15 * beat, [1.0, 0.93, 0.62, 0.95], 0.0, 1.0, 1.0))
     }
 
     /// Zoom and sound, in the empty corner below the globe.
@@ -435,13 +532,7 @@ impl App {
         let fine = v >= good.0 - 0.005 && v <= good.1 + 0.005;
         cv.text(name, x, y, 8.4, if fine { AQUA } else { CORAL }, Align::Left);
         cv.text(&value, x + w, y, 8.4, if fine { FOAM } else { CORAL }, Align::Right);
-        let (bx, bw, by) = (x + 48.0, 62.0, y + 3.0);
-        let at = |v: f64| bx + 2.0 + v.clamp(0.0, 1.0) as f32 * (bw - 4.0);
-        cv.line((bx + 2.0, by), (bx + bw - 2.0, by), 3.0, INK);
-        cv.line((bx + 2.0, by), (bx + bw - 2.0, by), 2.1, WELL);
-        cv.line((at(good.0), by), (at(good.1), by), 2.1, rgb(0x24566a));
-        cv.line((at(0.0), by), (at(v), by), 2.1, if fine { rgb(0x5fd0bd) } else { CORAL });
-        cv.line((at(0.0), by - 0.8), (at(v), by - 0.8), 0.5, [1.0, 1.0, 1.0, 0.35]);
+        bar(cv, x + 48.0, y + 3.0, 62.0, Some(good), v, fine);
     }
 
     fn panel(&mut self, cv: &mut Canvas, left: f32) {
@@ -525,35 +616,65 @@ impl App {
         self.gauge(cv, y + 77.0, "Bugs", format!("{}", s.bugs.len()), s.bugs.len() as f64 / 40.0, (0.0, 99.0));
         y += 89.0;
 
-        // The last hundred days or so: krill, algae and plants.
-        let gh = 33.0;
+        // The last hundred days or so of every living thing.
+        let gh = 32.0;
         cv.card(x, y, w, gh + 4.0, 5.0, WELL, INK, 1.2, 0.0);
         let n = s.history.len().min(300);
         let recent = &s.history[s.history.len() - n..];
         // Few enough points to stay smooth, always ending on the latest.
         let points = n.min(64);
+        // Each line has its own scale, so that all of them can be read.
+        type Reading = fn(&Sample) -> Option<f32>;
+        let lines: [(&str, Colour, f32, Reading); 5] = [
+            ("Plants", MOSS, 80.0, |h| Some(h.plants)),
+            ("Algae", LEAF, 50.0, |h| Some(h.algae)),
+            ("Beetles", SKY, 30.0, |h| h.bugs.map(|b| b[0])),
+            ("Fireflies", SAND, 30.0, |h| h.bugs.map(|b| b[1])),
+            ("Krill", CORAL, 80.0, |h| Some(h.krill)),
+        ];
         if points > 1 {
             let step = (n - 1) as f32 / (points - 1) as f32;
-            for (what, top, c) in [(0, 80.0, MOSS), (1, 50.0, LEAF), (2, 80.0, CORAL)] {
+            let across = (n as f32 / 60.0).min(1.0) * (w - 8.0);
+            for (_, c, top, get) in lines {
                 let spot = |i: usize| {
-                    let h = &recent[(i as f32 * step).round() as usize];
-                    let v = [h.plants, h.algae, h.krill][what];
-                    let across = (n as f32 / 60.0).min(1.0) * (w - 8.0);
-                    (x + 4.0 + i as f32 / (points - 1) as f32 * across, y + gh - (v / top).min(1.0) * (gh - 4.0))
+                    let v = get(&recent[(i as f32 * step).round() as usize])?;
+                    Some((x + 4.0 + i as f32 / (points - 1) as f32 * across, y + gh - (v / top).min(1.0) * (gh - 4.0)))
                 };
                 for i in 1..points {
-                    cv.line(spot(i - 1), spot(i), 0.85, c);
+                    if let (Some(a), Some(b)) = (spot(i - 1), spot(i)) {
+                        cv.line(a, b, 0.8, c);
+                    }
                 }
-                let (ex, ey) = spot(points - 1);
-                cv.dot(ex, ey, 1.8, c);
+                if let Some((ex, ey)) = spot(points - 1) {
+                    cv.dot(ex, ey, 1.7, c);
+                }
             }
         }
-        let ly = y + gh + 8.0;
-        for (i, (name, c)) in [("Krill", CORAL), ("Algae", LEAF), ("Plants", MOSS)].into_iter().enumerate() {
-            let lx = x + 8.0 + i as f32 * 48.0;
-            cv.dot(lx, ly + 2.9, 2.2, c);
-            cv.text(name, lx + 5.0, ly, 8.0, c, Align::Left);
+        let ly = y + gh + 7.0;
+        for (i, dx, dy) in [(4, 0.0, 0.0), (1, 48.0, 0.0), (0, 96.0, 0.0), (2, 0.0, 10.0), (3, 48.0, 10.0)] {
+            let (name, c, ..) = lines[i];
+            let lx = x + 6.0 + dx;
+            cv.dot(lx, ly + dy + 2.8, 2.1, c);
+            cv.text(name, lx + 5.0, ly + dy, 7.8, c, Align::Left);
         }
+    }
+}
+
+fn card_x(right: bool, room: f32) -> f32 {
+    if right { room - CARD_W - 8.0 } else { 8.0 }
+}
+
+/// A level from 0 to 1 along a track, with its comfortable range lit.
+fn bar(cv: &mut Canvas, x: f32, y: f32, w: f32, good: Option<(f64, f64)>, v: f64, fine: bool) {
+    let at = |v: f64| x + 2.0 + v.clamp(0.0, 1.0) as f32 * (w - 4.0);
+    cv.line((at(0.0), y), (at(1.0), y), 3.0, INK);
+    cv.line((at(0.0), y), (at(1.0), y), 2.1, WELL);
+    if let Some(g) = good {
+        cv.line((at(g.0), y), (at(g.1), y), 2.1, rgb(0x24566a));
+    }
+    if good.is_some() || v > 0.005 {
+        cv.line((at(0.0), y), (at(v), y), 2.1, if fine { rgb(0x5fd0bd) } else { CORAL });
+        cv.line((at(0.0), y - 0.8), (at(v), y - 0.8), 0.5, [1.0, 1.0, 1.0, 0.35]);
     }
 }
 
@@ -631,8 +752,69 @@ mod tests {
         (0..120).for_each(|_| app.update(1.0 / 60.0));
         app.draw(&mut cv, Pointer::default(), 3.0);
         assert!(app.zoom == 1.0 && app.cam == CENTRE);
-        click(&mut app, &mut cv, x, y);
-        assert!(app.cues.contains(&Cue::Glass));
+        // Bare glass rings; living things open a card instead.
+        let bare = (0..4000).map(|i| ((i % 80) as f32 * 4.0, (i / 80) as f32 * 6.0)).find(|p| {
+            let on = (p.0 - CENTRE.0).hypot(p.1 - 160.0) < 120.0;
+            on && app.scene.pick(p.0, p.1, 1.0, &app.sim).is_none()
+        });
+        let (px, py) = bare.unwrap();
+        click(&mut app, &mut cv, px - CENTRE.0 + 234.0, py - CENTRE.1 + 180.0);
+        assert!(app.cues.contains(&Cue::Glass) && app.watch.is_none());
+    }
+
+    #[test]
+    fn everything_living_has_a_card() {
+        let mut app = App::new(4);
+        let mut cv = Canvas::new(640.0, 360.0);
+        let away = Pointer { x: -1.0, y: -1.0, ..Default::default() };
+        app.sim.advance(8.0);
+        app.update(0.1);
+        for title in ["Krill", "Beetle", "Firefly", "Fern", "Waterweed", "Moss", "Flower", "Mushroom"] {
+            assert!(app.inspect_any(title), "no {title} could be picked");
+            app.draw(&mut cv, away, 3.0);
+            assert!(app.watch.is_some(), "{title}");
+        }
+        // Clicking the card itself does not reach the glass; the cross closes it.
+        app.cues.clear();
+        let x = card_x(app.watch.as_ref().unwrap().right, 640.0 - PANEL_W);
+        click(&mut app, &mut cv, x + 40.0, CARD_Y + 60.0);
+        assert!(app.watch.is_some() && app.cues.is_empty());
+        click(&mut app, &mut cv, x + CARD_W - 16.0, CARD_Y + 14.0);
+        assert!(app.watch.is_none());
+        // A card follows its animal, and closes with a word when it dies.
+        assert!(app.inspect_any("Krill"));
+        let who = app.watch.as_ref().unwrap().who;
+        for _ in 0..400 {
+            app.sim.advance(0.25);
+            app.update(0.05);
+            app.draw(&mut cv, away, 3.0);
+            match &app.watch {
+                Some(w) => assert_eq!(w.who, who),
+                None => break,
+            }
+        }
+        assert!(app.watch.is_none() && app.note.is_some());
+    }
+
+    #[test]
+    fn cards_hold_up_in_a_neglected_tank() {
+        for light in [0.0, 1.0] {
+            let mut app = App::new(9);
+            app.sim.ctl.light = light;
+            app.sim.ctl.mist = light;
+            for _ in 0..120 {
+                app.sim.advance(0.5);
+                app.update(0.05);
+                let mut who: Vec<Subject> = app.sim.krill.iter().map(|k| Subject::Krill(k.lifespan)).collect();
+                who.extend(app.sim.bugs.iter().map(|b| Subject::Bug(b.lifespan)));
+                who.extend([Subject::Fern(0), Subject::Weed(0), Subject::Shroom(0), Subject::Flower(0), Subject::Moss(Default::default())]);
+                for s in who {
+                    let c = stats::card(&app.sim, &app.scene, s).unwrap();
+                    assert!(c.rows.iter().all(|r| r.fill.is_finite() && r.value.len() < 10), "{s:?}");
+                    assert!(wrap(c.line, 25).len() <= 2, "{}", c.line);
+                }
+            }
+        }
     }
 
     #[test]

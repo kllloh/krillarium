@@ -71,12 +71,14 @@ pub struct Land {
     pub ferns: Vec<(Vec2, f32)>,
     pub weeds: Vec<(Vec2, f32)>,
     pub shrooms: Vec<Vec2>,
+    /// Flowers: where, how tall, and how far into spring each one opens.
+    pub flowers: Vec<(Vec2, f32, f32)>,
 }
 
 impl Land {
     pub fn new(seed: u64) -> Self {
         let mut rng = Rng::new(seed ^ 0xA5A5);
-        let mut l = Land { seed, shift: rng.f() * 40.0, stones: vec![], ferns: vec![], weeds: vec![], shrooms: vec![] };
+        let mut l = Land { seed, shift: rng.f() * 40.0, stones: vec![], ferns: vec![], weeds: vec![], shrooms: vec![], flowers: vec![] };
         // A few stones, some breaking the surface, each with a smaller friend.
         for (x, y, r, top) in [(124.0, 50.0, 17.0, 127.0), (150.0, 42.0, 11.0, 116.0), (66.0, 152.0, 17.0, 129.0), (84.0, 166.0, 9.0, 112.0), (160.0, 130.0, 14.0, 80.0), (102.0, 166.0, 11.0, 92.0), (146.0, 144.0, 8.0, 70.0f32)] {
             let (x, y) = (x + rng.range(-5.0, 5.0), y + rng.range(-5.0, 5.0));
@@ -101,6 +103,13 @@ impl Land {
                 } else if l.shrooms.len() < 9 && l.ferns.len() > 9 && l.shrooms.iter().all(|f| f.distance(q) > 0.12) && l.ferns.iter().all(|f| f.0.distance(q) > 0.08) {
                     l.shrooms.push(q);
                 }
+            }
+        }
+        for _ in 0..6000 {
+            let q = l.anywhere(&mut rng);
+            if l.flowers.len() < 80 && l.grows(q, 0.0) {
+                let opens = (rng.f() * 0.55).max(l.patch(q) * 0.3);
+                l.flowers.push((q, rng.range(0.038, 0.062), opens));
             }
         }
         l

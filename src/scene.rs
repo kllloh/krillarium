@@ -6,6 +6,7 @@
 use crate::gfx::{Creature, Frame, Look, Spark, RIGHT, UP, VIEW};
 use crate::land::{noise, smooth, to_globe, Land, C, CZ, R, RZ, SPAN};
 use crate::sim::{Bug, BugKind, Krill, Rng, Sim};
+use crate::stats::Subject;
 use macroquad::math::{vec2, vec3, vec4, Vec2, Vec3};
 use std::f32::consts::{PI, SQRT_2, TAU};
 
@@ -148,6 +149,116 @@ impl Scene {
             }
         }
         Some((p, false))
+    }
+
+    /// How grown a plant is, from 0 to 1. Matches what the shaders show.
+    pub fn stature(&self, s: Subject) -> f32 {
+        let [fern, weed, weeds_shown, moss, flowers, shrooms] = self.grown;
+        let l = &self.land;
+        match s {
+            Subject::Fern(i) => fern * l.ferns[i].1 / 1.3,
+            Subject::Weed(i) => {
+                let rank = (i as f32 + 1.0) / l.weeds.len() as f32;
+                weed * smooth(rank - 0.06, rank, weeds_shown) * l.weeds[i].1 / 1.2
+            }
+            Subject::Shroom(i) => {
+                let rank = (i as f32 + 1.0) / l.shrooms.len() as f32;
+                smooth(rank - 0.08, rank, shrooms)
+            }
+            Subject::Flower(i) => smooth(l.flowers[i].2, l.flowers[i].2 + 0.06, flowers),
+            Subject::Moss(_) => moss,
+            Subject::Krill(_) | Subject::Bug(_) => 1.0,
+        }
+    }
+
+    /// Where something is: two ends of its body and how thick it is. `None` once
+    /// it has died, or died back.
+    fn body(&self, s: Subject, sim: &Sim) -> Option<(Vec3, Vec3, f32)> {
+        let l = &self.land;
+        let root = |q: Vec2| vec3(q.x, l.base(q), q.y);
+        let facing = |id: f64| self.facing.iter().find(|f| f.0 == id).map_or(RIGHT, |f| f.1);
+        let grown = self.stature(s);
+        if grown < 0.06 {
+            return None;
+        }
+        Some(match s {
+            Subject::Krill(id) => {
+                let k = sim.krill.iter().find(|k| k.lifespan == id && k.placed)?;
+                let (p, d) = (to_globe(k.pos), facing(id) * krill_size(k) * 0.5);
+                (p - d, p + d, krill_size(k) * 0.25)
+            }
+            Subject::Bug(id) => {
+                let b = sim.bugs.iter().find(|b| b.lifespan == id && b.placed)?;
+                let p = to_globe(b.pos);
+                (p, p, 0.034)
+            }
+            Subject::Fern(i) => {
+                let p = root(l.ferns[i].0) + Vec3::Y * 0.11 * grown;
+                (p, p, 0.19 * grown)
+            }
+            Subject::Weed(i) => {
+                let p = root(l.weeds[i].0);
+                (p, p + Vec3::Y * 0.45 * grown, 0.045)
+            }
+            Subject::Shroom(i) => {
+                let p = root(l.shrooms[i]);
+                (p, p + Vec3::Y * 0.07 * grown, 0.035)
+            }
+            Subject::Flower(i) => {
+                let p = root(l.flowers[i].0) + Vec3::Y * l.flowers[i].1;
+                (p, p, 0.022)
+            }
+            Subject::Moss(q) => (root(q), root(q), 0.06),
+        })
+    }
+    /// The middle of something and a circle that holds it.
+    pub fn around(&self, s: Subject, sim: &Sim) -> Option<(Vec3, f32)> {
+        self.body(s, sim).map(|(a, b, r)| ((a + b) * 0.5, a.distance(b) * 0.5 + r + 0.012))
+    }
+    /// A place in the globe, in picture pixels.
+    pub fn picture(p: Vec3) -> Vec2 {
+        vec2(MID_X + p.dot(RIGHT) * RS, MID_Y - p.dot(UP) * RS)
+    }
+
+    /// The living thing at a picture point. Animals win over what they are on.
+    pub fn pick(&self, px: f32, py: f32, zoom: f32, sim: &Sim) -> Option<Subject> {
+        let at = vec2(px, py);
+        // Is there a stone or a bank between it and the viewer?
+        let hidden = |p: Vec3| {
+            (1..20).map(|i| p + VIEW * (0.03 + i as f32 * 0.03)).take_while(|q| q.length() < 1.0).any(|q| self.floor(q) > q.y + 0.01)
+        };
+        let l = &self.land;
+        let animals = sim.krill.iter().map(|k| Subject::Krill(k.lifespan)).chain(sim.bugs.iter().map(|b| Subject::Bug(b.lifespan)));
+        let small = (0..l.shrooms.len()).map(Subject::Shroom).chain((0..l.flowers.len()).map(Subject::Flower));
+        let plants = (0..l.ferns.len()).map(Subject::Fern).chain((0..l.weeds.len()).map(Subject::Weed));
+        // Small things get a little extra room for fingers.
+        let tiers: [(Vec<Subject>, f32); 3] = [(animals.collect(), 5.0), (small.collect(), 3.0), (plants.collect(), 4.0)];
+        for (tier, least) in tiers {
+            let best = tier
+                .into_iter()
+                .filter_map(|s| {
+                    let (a, b, r) = self.body(s, sim)?;
+                    let (u, v) = (Self::picture(a), Self::picture(b));
+                    let along = v - u;
+                    let t = ((at - u).dot(along) / along.length_squared().max(1e-6)).clamp(0.0, 1.0);
+                    let d = at.distance(u + along * t) / (r * RS).max(least / zoom);
+                    (d < 1.0 && !hidden(a.lerp(b, t))).then_some((d, s))
+                })
+                .min_by(|a, b| a.0.total_cmp(&b.0));
+            if let Some((_, s)) = best {
+                return Some(s);
+            }
+        }
+        let level = Self::level_y(sim);
+        let (p, wet) = self.look(px, py, level)?;
+        let q = vec2(p.x, p.z);
+        let mossy = !wet && p.y > level && l.grows(q, 0.0) && l.patch(q) / 1.05 + 0.04 < self.grown[3];
+        mossy.then_some(Subject::Moss(q))
+    }
+    /// A soft wink of light where something was picked.
+    pub fn greet(&mut self, p: Vec3) {
+        let on = p + VIEW * (1.05 - p.dot(VIEW));
+        self.add(Mote { look: Look::Star, size: 0.05, grow: -0.05, life: 0.5, front: true, glow: 0.9, color: [1.0, 0.97, 0.8, 1.0], ..mote(Way::Drift, on) });
     }
 
     /// Tap the glass: ripples, and whatever is near takes fright.
@@ -636,7 +747,7 @@ impl Scene {
         let dark = self.darkness();
         for (n, k) in sim.krill.iter().enumerate().filter(|(_, k)| k.placed) {
             let d = self.facing.get(n).map_or(RIGHT, |d| d.1);
-            let size = 0.048 + 0.085 * smooth(0.02, 0.34, k.mass as f32);
+            let size = krill_size(k);
             let p = to_globe(k.pos);
             f.krill.push(Creature { pos: [p.x, p.y, p.z, size], dir: [d.x, d.y, d.z, k.phase], tint: [1.0 - smooth(0.2, 0.75, k.health as f32), 0.0, 0.0, 0.0] });
         }
@@ -757,6 +868,10 @@ impl Scene {
             }
         }
     }
+}
+
+fn krill_size(k: &Krill) -> f32 {
+    0.048 + 0.085 * smooth(0.02, 0.34, k.mass as f32)
 }
 
 /// How brightly a firefly shines just now, in slow pulses.

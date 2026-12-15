@@ -40,7 +40,9 @@ A year lasts 48 days, 12 for each season. The room warms and cools, so a heater 
 | Prune | Cuts plants back and frees their nutrients. |
 | Hatch | Wakes dormant krill eggs. This is your second chance after a crash. |
 
-Tap the glass to startle whatever is near. Hover over any control for a hint.
+Click any krill, insect, fern, waterweed, flower, mushroom or patch of moss to open its card: health, food, size, age and what it needs. The card follows it until you close it or it dies. Plants of one kind share their health and growth, and differ in size.
+
+Tap bare glass or open water to startle whatever is near. Hover over any control for a hint. The graph shows krill, algae, plants, beetles and fireflies, each on its own scale.
 
 | Input | What it does |
 | --- | --- |
@@ -48,6 +50,7 @@ Tap the glass to startle whatever is near. Hover over any control for a hint.
 | Drag, arrow keys | Look around when zoomed in |
 | `0` | See the whole globe |
 | `Space`, `1` `2` `3` | Pause and speed |
+| `Esc` | Close a card |
 | `M` | Sound on or off |
 | `F` | Full screen |
 
@@ -85,6 +88,7 @@ If a computer cannot keep up, the game lowers the resolution of the picture, but
 | File | Contents |
 | --- | --- |
 | `src/sim.rs` | The ecosystem, with no drawing |
+| `src/stats.rs` | What each animal's and plant's card says |
 | `src/scene.rs` | How creatures move, and every particle |
 | `src/land.rs` | The shape of the land and where plants grow |
 | `src/models.rs` | Builds the 3D models |

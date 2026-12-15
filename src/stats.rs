@@ -1,0 +1,215 @@
+//! What the card says about one animal or plant. Every reading comes from the
+//! same numbers the ecosystem runs on.
+
+use crate::scene::Scene;
+use crate::sim::{ramp, BugKind, Plant, Sim, BUG_LAYS, KRILL_LAYS};
+use macroquad::math::Vec2;
+
+/// One living thing the player can look at. Animals are known by their
+/// lifespan, which is theirs alone and never changes.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Subject {
+    Krill(f64),
+    Bug(f64),
+    Fern(usize),
+    Weed(usize),
+    Shroom(usize),
+    Flower(usize),
+    Moss(Vec2),
+}
+
+pub struct Row {
+    pub name: &'static str,
+    pub value: String,
+    pub fill: f64,
+    pub fine: bool,
+}
+fn row(name: &'static str, value: String, fill: f64, fine: bool) -> Row {
+    Row { name, value, fill, fine }
+}
+fn share(name: &'static str, v: f64, least: f64) -> Row {
+    row(name, format!("{:.0}%", v * 100.0), v, v >= least)
+}
+
+pub struct Card {
+    pub title: &'static str,
+    pub sub: String,
+    pub rows: Vec<Row>,
+    pub line: &'static str,
+    pub happy: bool,
+}
+
+/// What every animal has.
+struct Body {
+    health: f64,
+    fed: f64,
+    size: f64,
+    age: f64,
+    lifespan: f64,
+    rest: f64,
+    /// How near it is to the size at which it lays.
+    ripe: f64,
+}
+impl Body {
+    fn old(&self) -> bool {
+        self.age > self.lifespan * 0.85
+    }
+    fn small(&self) -> bool {
+        self.ripe < 0.45 && self.age > 8.0
+    }
+    fn stage(&self, young: &str) -> String {
+        if self.old() { "Elder" } else if self.small() { "Small for its age" } else if self.ripe < 0.45 { young } else if self.ripe < 1.0 { "Growing" } else { "Adult" }.into()
+    }
+    fn rows(&self) -> Vec<Row> {
+        let eggs = match () {
+            _ if self.ripe < 1.0 => "Growing".into(),
+            _ if self.rest > 0.0 => format!("{:.0} days", self.rest.ceil()),
+            _ => "Ready".into(),
+        };
+        let days = self.age as i32;
+        vec![
+            share("Health", self.health.max(0.0), 0.5),
+            share("Fed", self.fed, 0.34),
+            share("Size", self.size.min(1.0), 0.0),
+            row("Age", format!("{days} day{}", if days == 1 { "" } else { "s" }), self.age / self.lifespan, !self.old()),
+            row("Eggs", eggs, self.ripe.min(1.0) * (1.0 - self.rest.max(0.0) / 10.0), true),
+        ]
+    }
+}
+
+/// True if an animal is about to reach the end of a full life.
+pub fn aged(sim: &Sim, s: Subject) -> bool {
+    match s {
+        Subject::Krill(id) => sim.krill.iter().any(|k| k.lifespan == id && k.age > id - 0.5),
+        Subject::Bug(id) => sim.bugs.iter().any(|b| b.lifespan == id && b.age > id - 0.5),
+        _ => false,
+    }
+}
+
+pub fn card(sim: &Sim, scene: &Scene, s: Subject) -> Option<Card> {
+    let size = scene.stature(s) as f64;
+    Some(match s {
+        Subject::Krill(id) => {
+            let k = sim.krill.iter().find(|k| k.lifespan == id)?;
+            let body = Body {
+                health: k.health,
+                fed: ramp(k.mass / k.peak, 0.4, 1.0),
+                size: k.mass / 0.55,
+                age: k.age,
+                lifespan: k.lifespan,
+                rest: k.rest,
+                ripe: k.mass / KRILL_LAYS,
+            };
+            let trouble = match () {
+                _ if sim.krill_harm().0 > 0.05 => Some("Gasping. The pond needs more oxygen."),
+                _ if sim.temp > 27.5 => Some("Too hot. Lower the heater."),
+                _ if sim.temp < 11.5 => Some("Too cold. Raise the heater."),
+                _ if body.fed < 0.34 => Some("Starving. It needs more algae to graze."),
+                _ if k.health < 0.6 => Some("Poorly, but on the mend."),
+                _ => None,
+            };
+            let calm = match () {
+                _ if body.old() => "Slowing down after a long life.",
+                _ if body.small() => "Food has been scarce, but it is eating now.",
+                _ if body.ripe < 0.45 => "Newly hatched and eating all it can.",
+                _ if body.ripe < 1.0 => "Grazing on algae and growing.",
+                _ if k.rest > 0.0 => "Full grown, resting between broods.",
+                _ => "Ready to lay eggs.",
+            };
+            Card { title: "Krill", sub: body.stage("Hatchling"), rows: body.rows(), line: trouble.unwrap_or(calm), happy: trouble.is_none() }
+        }
+        Subject::Bug(id) => {
+            let b = sim.bugs.iter().find(|b| b.lifespan == id)?;
+            let body = Body {
+                health: b.health,
+                fed: ramp(b.mass, 0.03, 0.18),
+                size: b.mass / 0.42,
+                age: b.age,
+                lifespan: b.lifespan,
+                rest: b.rest,
+                ripe: b.mass / BUG_LAYS,
+            };
+            let beetle = b.kind == BugKind::Beetle;
+            let [cold, hot, wet, winter] = sim.bug_harm();
+            let trouble = match () {
+                _ if cold > 0.05 => Some("Too cold. Raise the heater."),
+                _ if hot > 0.05 => Some("Too hot. Lower the heater."),
+                _ if wet > 0.05 => Some("The soil is flooding. Ease off the mist."),
+                _ if winter > 0.05 => Some("Winter is hard. Eggs will wait for spring."),
+                _ if body.fed < 0.28 && b.age > 2.0 => Some(if beetle { "Hungry. It needs fallen litter." } else { "Hungry. It needs more ferns." }),
+                _ if b.health < 0.6 => Some("Poorly, but on the mend."),
+                _ => None,
+            };
+            let calm = match () {
+                _ if body.old() => "Slowing down after a long life.",
+                _ if !beetle && scene.darkness() > 0.5 => "Glowing to find company.",
+                _ if beetle => "Clearing up fallen litter.",
+                _ => "Sipping from the ferns until dark.",
+            };
+            let title = if beetle { "Beetle" } else { "Firefly" };
+            Card { title, sub: body.stage("Young"), rows: body.rows(), line: trouble.unwrap_or(calm), happy: trouble.is_none() }
+        }
+        Subject::Fern(_) | Subject::Weed(_) | Subject::Moss(_) => {
+            let (kind, title, sub, name) = match s {
+                Subject::Fern(_) => (Plant::Fern, "Fern", "Grows on the bank", "Size"),
+                Subject::Weed(_) => (Plant::Weed, "Waterweed", "Grows in the pond", "Size"),
+                _ => (Plant::Moss, "Moss", "Carpets the bank", "Cover"),
+            };
+            let g = sim.growth(kind);
+            let night = sim.light_now < 0.02;
+            let net = g.gain - g.burn - g.shed;
+            let third = if kind == Plant::Weed { share("Warmth", g.warm, 0.4) } else { share("Water", g.water, 0.6) };
+            let rows = vec![
+                share(name, size.min(1.0), 0.0),
+                share("Health", 1.0 - g.stress, 0.7),
+                if night { row("Light", "Night".into(), 0.0, true) } else { share("Light", g.light, 0.4) },
+                third,
+                share("Food", g.food, 0.35),
+                row("Growth", format!("{:+.0}%/day", net * 100.0), net / 0.25, net > 0.0 || night),
+            ];
+            let trouble = match () {
+                _ if g.water < 0.6 && sim.moisture() < 0.5 => Some("Drying out. Add mist."),
+                _ if g.water < 0.6 => Some("Its roots are drowning. Ease off the mist."),
+                _ if sim.ctl.light > 0.85 && kind != Plant::Weed => Some("The lamp is scorching it. Dim the light."),
+                _ if g.warm < 0.4 => Some(if sim.temp > 22.0 { "Too hot to grow. Lower the heater." } else { "Too cold to grow. Raise the heater." }),
+                _ if g.food < 0.35 => Some("Short of nutrients. Add minerals."),
+                _ if sim.lamp() > 0.9 && g.light < 0.4 => {
+                    Some(if kind == Plant::Weed && sim.algae > 18.0 { "Shaded by algae. Skim the pond." } else { "It wants more light." })
+                }
+                _ => None,
+            };
+            let calm = match () {
+                _ if night => "Resting until the lamp comes on.",
+                _ if sim.seasons()[2] > 0.5 && kind == Plant::Fern => "Dropping its leaves for autumn.",
+                _ if net > 0.02 => "Growing, and giving off oxygen.",
+                _ => "Holding steady.",
+            };
+            Card { title, sub: sub.into(), rows, line: trouble.unwrap_or(calm), happy: trouble.is_none() }
+        }
+        Subject::Shroom(_) => {
+            let scarce = sim.litter < 1.5;
+            Card {
+                title: "Mushroom",
+                sub: "Feeds on litter".into(),
+                rows: vec![
+                    share("Size", size, 0.0),
+                    share("Litter", (sim.litter / 6.0).min(1.0), 0.25),
+                    share("Damp", sim.moisture(), 0.3),
+                ],
+                line: if scarce { "Shrinking. Little litter is left to eat." } else { "Turning fallen leaves back into nutrients." },
+                happy: !scarce,
+            }
+        }
+        Subject::Flower(_) => Card {
+            title: "Flower",
+            sub: "Blooms in the moss".into(),
+            rows: vec![
+                share("Open", size, 0.0),
+                share("Moss", (sim.moss / 20.0).min(1.0), 0.2),
+                share("Damp", sim.moisture(), 0.3),
+            ],
+            line: if sim.seasons()[1] > 0.5 { "One of the last blooms of the year." } else { "In bloom while the mild days last." },
+            happy: true,
+        },
+    })
+}

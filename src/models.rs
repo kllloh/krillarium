@@ -410,7 +410,7 @@ pub fn flora(land: &Land) -> [Mesh; 3] {
         }
     }
     let weeds = std::mem::take(&mut m);
-    let (mut blades, mut flowers, mut fallen) = (0, 0, 0);
+    let (mut blades, mut fallen) = (0, 0);
     for _ in 0..24000 {
         let q = land.anywhere(&mut rng);
         if !land.grows(q, 0.0) {
@@ -424,23 +424,6 @@ pub fn flora(land: &Land) -> [Mesh; 3] {
             let c = rgb([0xf09a3a, 0xd9553f, 0xe8b84a][fallen % 3]);
             let l = rng.range(0.022, 0.036);
             m.leaf(Vec3::Y * 0.007 - out * l * 0.5, (out + Vec3::Y * rng.range(0.0, 0.3)) * l, Vec3::Y, l * 0.28, 0.2, Part::new(root, FALLEN, rng.f() * 0.85, LEAFY), (c, c));
-        } else if flowers < 80 {
-            flowers += 1;
-            let part = Part { params: [FLOWER, rng.f() * 0.55, 0.004, 0.0], ..Part::new(root, FLOWER, 0.0, LEAFY) };
-            let part = Part { params: [FLOWER, part.params[1].max(land.patch(q) * 0.3), 0.004, 0.0], ..part };
-            let h = rng.range(0.038, 0.062);
-            let head = vec3(out.x * 0.010, h, out.z * 0.010);
-            m.tube(4, 2, Part { finish: PLAIN, ..part }, |v| head * v, |_| 0.0022, |_, _, _| rgb(0x3f9a56));
-            m.leaf(head * 0.3, (out + Vec3::Y) * 0.018, Vec3::Y, 0.005, 0.2, part, (rgb(0x3f9a56), rgb(0x8fd25c)));
-            let petal = rgb([0xff8f7d, 0xfff4e6, 0xffc9d8, 0xffd15c][flowers % 4]);
-            // Tip the face towards the viewer so that blossoms read clearly.
-            let face = vec3(0.45, 1.0, 0.45).normalize();
-            let (x, z) = (face.cross(Vec3::X).normalize(), face.cross(face.cross(Vec3::X)).normalize());
-            for p in 0..5 {
-                let (s, c) = (p as f32 / 5.0 * TAU + a).sin_cos();
-                m.leaf(head, (x * c + z * s + face * 0.25) * 0.019, face, 0.0082, 0.2, part, (petal * 0.92, petal));
-            }
-            m.ball(head + face * 0.003, Vec3::splat(0.0060), 6, Part { finish: PLAIN, ..part }, rgb(0xf7b23c));
         } else if blades < 1500 {
             blades += 1;
             let rank = land.patch(q) / 1.05 + 0.02;
@@ -449,6 +432,24 @@ pub fn flora(land: &Land) -> [Mesh; 3] {
             let c = rgb([0x58b25a, 0x7cc65c, 0x3f9c58, 0xa0d460][blades % 4]);
             m.blade((out * rng.range(0.1, 0.6) + Vec3::Y).normalize() * l, out, l * 0.11, part, (rgb(0x2c7a4a), c));
         }
+    }
+    for (i, &(q, h, opens)) in land.flowers.iter().enumerate() {
+        let root = vec3(q.x, land.base(q) - 0.002, q.y);
+        let a = rng.f() * TAU;
+        let out = vec3(a.cos(), 0.0, a.sin());
+        let part = Part { params: [FLOWER, opens, 0.004, 0.0], ..Part::new(root, FLOWER, 0.0, LEAFY) };
+        let head = vec3(out.x * 0.010, h, out.z * 0.010);
+        m.tube(4, 2, Part { finish: PLAIN, ..part }, |v| head * v, |_| 0.0022, |_, _, _| rgb(0x3f9a56));
+        m.leaf(head * 0.3, (out + Vec3::Y) * 0.018, Vec3::Y, 0.005, 0.2, part, (rgb(0x3f9a56), rgb(0x8fd25c)));
+        let petal = rgb([0xff8f7d, 0xfff4e6, 0xffc9d8, 0xffd15c][i % 4]);
+        // Tip the face towards the viewer so that blossoms read clearly.
+        let face = vec3(0.45, 1.0, 0.45).normalize();
+        let (x, z) = (face.cross(Vec3::X).normalize(), face.cross(face.cross(Vec3::X)).normalize());
+        for p in 0..5 {
+            let (s, c) = (p as f32 / 5.0 * TAU + a).sin_cos();
+            m.leaf(head, (x * c + z * s + face * 0.25) * 0.019, face, 0.0082, 0.2, part, (petal * 0.92, petal));
+        }
+        m.ball(head + face * 0.003, Vec3::splat(0.0060), 6, Part { finish: PLAIN, ..part }, rgb(0xf7b23c));
     }
     [ferns, weeds, m]
 }
