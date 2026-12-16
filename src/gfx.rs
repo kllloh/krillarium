@@ -65,6 +65,8 @@ struct Uniforms {
     cam: Vec4,
     extra: Vec4,
     soil: Vec4,
+    eye: Vec4,
+    head: Vec4,
     ripples: [Vec4; 8],
     flies: [Vec4; 6],
 }
@@ -73,7 +75,7 @@ fn meta(images: &[&str]) -> ShaderMeta {
     use UniformType::{Float4 as F, Mat4 as M};
     let u = UniformDesc::new;
     let mut uniforms = vec![u("u_vp", M), u("u_lvp", M)];
-    for n in ["u_light", "u_lamp", "u_sky", "u_gnd", "u_view", "u_right", "u_up", "u_water", "u_season", "u_grow", "u_grow2", "u_cam", "u_extra", "u_soil"] {
+    for n in ["u_light", "u_lamp", "u_sky", "u_gnd", "u_view", "u_right", "u_up", "u_water", "u_season", "u_grow", "u_grow2", "u_cam", "u_extra", "u_soil", "u_eye", "u_head"] {
         uniforms.push(u(n, F));
     }
     uniforms.push(u("u_ripples", F).array(8));
@@ -118,6 +120,9 @@ pub struct Spark {
     shape: [f32; 4],
 }
 impl Spark {
+    pub fn is(&self, look: Look) -> bool {
+        self.shape[0] == look as u8 as f32
+    }
     /// `glow` 0 paints over what is behind; 1 adds light to it.
     pub fn new(look: Look, p: Vec3, size: f32, color: [f32; 4], turn: f32, stretch: f32, glow: f32) -> Self {
         Spark { pos: [p.x, p.y, p.z, size], color, shape: [look as u8 as f32, turn, stretch, glow] }
@@ -134,6 +139,20 @@ pub struct Shape {
     pub shape: [f32; 4],
 }
 
+/// An animal whose eyes the picture is seen through.
+#[derive(Clone, Copy)]
+pub struct Pov {
+    pub at: Vec3,
+    /// The way it faces, and how far it has come.
+    pub head: Vec3,
+    pub way: f32,
+    /// How open its eyes are.
+    pub open: f32,
+    /// How deep in the soil it is, and how close to the glass, 0 to 1.
+    pub buried: f32,
+    pub pane: f32,
+}
+
 /// Everything that changes from frame to frame.
 #[derive(Default)]
 pub struct Frame {
@@ -143,6 +162,8 @@ pub struct Frame {
     pub pixel: f32,
     pub time: f32,
     pub eye: Eye,
+    /// When set, `half` and `centre` are tangents and `pixel` is per unit of distance.
+    pub pov: Option<Pov>,
     /// Brightness of the lamp, 0 to 1.
     pub glow: f32,
     pub level: f32,
@@ -197,6 +218,8 @@ pub struct Gfx {
     creature: Pipeline,
     room: Pipeline,
     glass: Pipeline,
+    tunnel: Pipeline,
+    lids: Pipeline,
     water: Pipeline,
     spark: Pipeline,
     shade: Pipeline,
@@ -274,6 +297,8 @@ impl Gfx {
         let plane_v = shaders::plane_vert();
         let room = build(&plane_v, &shaders::room_frag(), &[], &[BufferLayout::default()], &[corner.clone()], &[flat])?;
         let glass = build(&plane_v, &shaders::glass_frag(), &[], &[BufferLayout::default()], &[corner.clone()], &[flat])?;
+        let tunnel = build(&plane_v, &shaders::tunnel_frag(), &[], &[BufferLayout::default()], &[corner.clone()], &[flat])?;
+        let lids = build(&plane_v, &shaders::lids_frag(), &[], &[BufferLayout::default()], &[corner.clone()], &[flat])?;
         let pair = [BufferLayout::default(), per_item];
         let attrs: Vec<_> = [corner.clone()].into_iter().chain(each(&["i_pos", "i_color", "i_shape"])).collect();
         let spark = build(&shaders::spark_vert(), &shaders::spark_frag(), &[], &pair, &attrs, &[dots])?;
@@ -321,6 +346,8 @@ impl Gfx {
             creature: creature[0],
             room: room[0],
             glass: glass[0],
+            tunnel: tunnel[0],
+            lids: lids[0],
             water: water[0],
             spark: spark[0],
             shade: shade[0],
@@ -443,6 +470,19 @@ impl Gfx {
         let (zx, zy) = (1.0 / f.half.0, 1.0 / f.half.1);
         let rows = |x: Vec4, y: Vec4, z: Vec4| Mat4::from_cols(x, y, z, vec4(0.0, 0.0, 0.0, 1.0)).transpose();
         let vp = rows((right * zx).extend(-cx * zx), (up * zy).extend(-cy * zy), (-view * 0.4).extend(0.0));
+        let vp = match f.pov {
+            None => vp,
+            Some(p) => {
+                // Seen in perspective, from the animal's eye.
+                let (near, far) = (0.012, 3.2);
+                let ahead = (-view).extend(view.dot(p.at));
+                let x = right.extend(-right.dot(p.at)) - ahead * cx;
+                let y = up.extend(-up.dot(p.at)) - ahead * cy;
+                let mut z = ahead * ((far + near) / (far - near));
+                z.w -= 2.0 * far * near / (far - near);
+                Mat4::from_cols(x * zx, y * zy, z, ahead).transpose()
+            }
+        };
         let side = light.cross(Vec3::Z).normalize();
         let fore = side.cross(light);
         let [light, side, fore] = [light, side, fore].map(|v| round * v);
@@ -468,7 +508,9 @@ impl Gfx {
             grow2: vec4(f.weeds_shown, f.shrooms, f.strains[0], f.strains[1]),
             cam: vec4(cx, cy, zx, zy),
             extra: Vec4::ZERO,
-            soil: vec4(f.soil.0, f.soil.1, 0.0, 0.0),
+            soil: vec4(f.soil.0, f.soil.1, f.pov.map_or(0.0, |p| p.buried), f.pov.map_or(0.0, |p| p.pane)),
+            eye: f.pov.map_or(Vec4::ZERO, |p| p.at.extend(1.0)),
+            head: f.pov.map_or(Vec4::ZERO, |p| p.head.extend(p.way)),
             ripples,
             flies,
         };
@@ -520,7 +562,10 @@ impl Gfx {
             None => ctx.begin_default_pass(clear),
         }
         // The room, then the air inside the globe.
-        u.extra = vec4(f.sun.0, f.sun.1, f.sun.2, 0.0);
+        let sun = vec4(f.sun.0, f.sun.1, f.sun.2, 0.0);
+        // Inside, it needs a direction: beyond the far side of the globe.
+        let sun = f.pov.map_or(sun, |_| (round * vec3(-0.9 + f.sun.0 * 0.7, 0.62 + f.sun.1 * 0.5, -0.9 - f.sun.0 * 0.7)).normalize().extend(f.sun.2));
+        u.extra = sun;
         set(ctx, &self.room, &u);
         model(ctx, &self.square, &[]);
         sparks(ctx, &u, 0);
@@ -550,21 +595,35 @@ impl Gfx {
             }
         }
         u.extra = Vec4::ZERO;
-        sparks(ctx, &u, 1);
+        // What lies beyond the surface is drawn before it.
+        let below = f.pov.is_some_and(|p| p.at.y < f.level);
+        sparks(ctx, &u, if below { 2 } else { 1 });
         set(ctx, &self.water, &u);
         see_through(true);
         model(ctx, &w.water, &[]);
         see_through(false);
-        sparks(ctx, &u, 2);
+        sparks(ctx, &u, if below { 1 } else { 2 });
 
-        u.extra.x = 1.0;
-        set(ctx, &self.glass, &u);
-        model(ctx, &self.square, &[]);
+        if f.pov.is_none() {
+            u.extra.x = 1.0;
+            set(ctx, &self.glass, &u);
+            model(ctx, &self.square, &[]);
+        }
         u.extra = vec4(0.0, 0.0, 1.0, 0.0);
         set(ctx, &self.solid, &u);
         model(ctx, &self.fittings, &shadow);
         u.extra = Vec4::ZERO;
         sparks(ctx, &u, 3);
+        if let Some(p) = f.pov {
+            if p.buried > 0.01 {
+                u.extra = sun;
+                set(ctx, &self.tunnel, &u);
+                model(ctx, &self.square, &[]);
+            }
+            u.extra = vec4(p.open, 0.0, 0.0, 0.0);
+            set(ctx, &self.lids, &u);
+            model(ctx, &self.square, &[]);
+        }
         ctx.end_render_pass();
         if let Some((_, picture, _, _)) = self.small {
             ctx.begin_default_pass(PassAction::clear_color(0.0, 0.0, 0.0, 1.0));

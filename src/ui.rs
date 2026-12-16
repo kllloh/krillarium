@@ -5,6 +5,7 @@ use crate::audio::{Cue, Mix};
 use crate::canvas::*;
 use crate::gfx::{Eye, Frame, Look, Spark};
 use crate::land::{Brush, Shape};
+use crate::pov::{self, Ride};
 use crate::scene::{Flourish, Scene, RS, VIEW_H, VIEW_W, Removal};
 use crate::genes::{Genes, Kind};
 use crate::shop::{Item, Trinket, GEAR, MAX_TRINKETS, STOCK};
@@ -111,6 +112,9 @@ pub struct App {
     pub sound: bool,
     /// Nothing is shown but the globe.
     pub bare: bool,
+    /// Seeing through an animal's eyes.
+    pub ride: Option<Ride>,
+    hop: usize,
     /// How much room the panel takes from the globe, easing from 1 to 0.
     side: f32,
     /// Where the pointer was last seen, and when it last moved.
@@ -167,6 +171,8 @@ impl App {
             cues: vec![],
             sound: true,
             bare: false,
+            ride: None,
+            hop: 0,
             side: 1.0,
             seen: (0.0, 0.0),
             woke: 0.0,
@@ -285,6 +291,7 @@ impl App {
                 self.note = None;
             }
         }
+        self.follow(dt);
         if self.speed > 0.0 {
             let before = self.sim.day;
             self.sim.advance(dt as f64 * self.speed as f64 / DAY_SECONDS);
@@ -371,6 +378,10 @@ impl App {
     /// Zoom one step in or out, keeping the point at `off` (measured from the
     /// middle of the view) where it is.
     pub fn zoom_by(&mut self, step: i32, off: (f32, f32)) {
+        if let Some(r) = &mut self.ride {
+            r.widen(0.85f32.powi(step.clamp(-1, 1)));
+            return;
+        }
         let to = (self.zoom_to + step).clamp(1, MAX_ZOOM);
         if to != self.zoom_to {
             self.zoom_to = to;
@@ -389,10 +400,18 @@ impl App {
     }
     /// Turn the globe smoothly. Above 0 brings its right side to the front.
     pub fn turn(&mut self, by: f32) {
+        if let Some(r) = &mut self.ride {
+            r.look(by * 0.5, 0.0);
+            return;
+        }
         self.turning = (self.turning + by).clamp(-6.0, 6.0);
     }
     /// Arrow keys turn the whole globe, or look about when it is zoomed in.
     pub fn arrows(&mut self, dx: f32, dy: f32) {
+        if let Some(r) = &mut self.ride {
+            r.look(dx * 0.007, -dy * 0.005);
+            return;
+        }
         if self.zoom_to == 1 {
             self.turn(dx * 0.010);
         } else {
@@ -608,6 +627,127 @@ impl App {
         self.changed = true;
     }
 
+    /// See through this animal's eyes.
+    pub fn ride(&mut self, id: f64) {
+        self.close_card();
+        self.grab = None;
+        self.ride = Ride::new(id, &self.scene, &self.sim);
+        self.scene.rider = self.ride.as_ref().map(|r| r.id);
+        self.woke = self.clock;
+    }
+    /// Move on to another kind of animal, starting with the krill.
+    pub fn ride_next(&mut self, step: i32) {
+        self.hop += 7;
+        match pov::next(&self.sim, self.ride.as_ref().map(|r| r.id), step, self.hop) {
+            Some(id) => self.ride(id),
+            None => self.say("There is no animal to look through."),
+        }
+    }
+    pub fn leave_ride(&mut self) {
+        self.ride = None;
+        self.scene.rider = None;
+        self.grab = None;
+    }
+    pub fn toggle_ride(&mut self) {
+        if self.ride.is_some() {
+            self.leave_ride();
+        } else if let Some(Subject::Krill(id) | Subject::Bug(id)) = self.watch.as_ref().map(|w| w.who) {
+            self.ride(id);
+        } else {
+            self.ride_next(1);
+        }
+    }
+    fn follow(&mut self, dt: f32) {
+        let Some(r) = &mut self.ride else { return };
+        let who = if pov::rank(&self.sim, r.id) == Some(0) { Subject::Krill(r.id) } else { Subject::Bug(r.id) };
+        if r.follow(&self.scene, &self.sim, dt) {
+            r.aged = stats::aged(&self.sim, who);
+            return;
+        }
+        let end = if r.aged { "died of old age, and will feed the next ones." } else { "did not survive." };
+        let what = format!("{} {end}", stats::name(r.id));
+        self.leave_ride();
+        self.say(what);
+    }
+
+    /// Everything on screen while seeing through an animal's eyes.
+    fn draw_ride(&mut self, cv: &mut Canvas, pixels_per_point: f32) -> Option<Frame> {
+        self.ride.as_ref()?;
+        let room = cv.w - if self.bare { 0.0 } else { PANEL_W };
+        let stage = cv.w - self.panel_width();
+        let (w, x, y) = (238.0, room - 243.0, cv.h - 37.0);
+        let on_bar = !self.bare && self.over(x, y, w, 29.0);
+        let on_show = self.bare && self.over(cv.w - 50.0, cv.h - 27.0, 50.0, 27.0);
+        let ptr = self.ptr;
+        if ptr.pressed && ptr.x < room && !on_bar && !on_show {
+            self.grab = Some(Grab { from: (ptr.x, ptr.y), cam: self.cam, moved: false, last: ptr.x });
+        }
+        if !ptr.down {
+            self.grab = None;
+        }
+        let ride = self.ride.as_mut()?;
+        if let Some(g) = &mut self.grab {
+            // The view is dragged along, as when turning the globe.
+            let per = 2.0 * ride.eye(0.0).2 / cv.h;
+            ride.look((g.last - ptr.x) * per, (ptr.y - g.from.1) * per);
+            (g.last, g.from.1) = (ptr.x, ptr.y);
+        }
+        if ptr.wheel != 0.0 && ptr.x < room && self.wheel_rest <= 0.0 {
+            ride.widen(if ptr.wheel > 0.0 { 0.88 } else { 1.0 / 0.88 });
+            self.wheel_rest = 0.05;
+        }
+        let (eye, pov, half) = ride.eye(self.scene.eye.yaw);
+        let (id, asleep) = (ride.id, ride.asleep);
+
+        if self.bare {
+            self.show_button(cv);
+        } else {
+            self.panel(cv, room);
+            self.header(cv);
+            let who = if pov::rank(&self.sim, id) == Some(0) { Subject::Krill(id) } else { Subject::Bug(id) };
+            let words = stats::card(&self.sim, &self.scene, who).map(|c| (c.title, c.sub));
+            cv.sheet(x, y, w, 29.0, 0.975);
+            if let Some((title, sub)) = words {
+                let size = (96.0 / (title.len() as f32 * 0.54)).min(10.6);
+                cv.text(&title, x + 11.0, y + 4.8, size, TEXT, Align::Left);
+                let sub = if asleep { format!("{}, asleep", sub.split(',').next().unwrap_or_default()) } else { sub };
+                cv.text(&sub, x + 11.0, y + 16.6, 8.2, SOFT, Align::Left);
+            }
+            let (bx, by) = (x + w - 124.0, y + 7.0);
+            if self.button(cv, bx, by, 17.0, "\u{2039}", false, Some("See through another kind of animal.")) {
+                self.ride_next(-1);
+            }
+            if self.button(cv, bx + 20.0, by, 17.0, "\u{203a}", false, Some("See through another kind of animal. N does it too.")) {
+                self.ride_next(1);
+            }
+            if self.button(cv, bx + 40.0, by, 34.0, "Hide", false, Some("Hide everything but the view. H does it too.")) {
+                self.toggle_bare();
+            }
+            if self.button(cv, bx + 77.0, by, 38.0, "Leave", true, Some("Back to the whole globe. Escape works too.")) {
+                self.leave_ride();
+            }
+            self.messages(cv);
+        }
+        let mut f = self.scene.frame(&self.sim);
+        (f.eye, f.pov) = (eye, Some(pov));
+        // These are laid out for someone outside the glass.
+        f.sparks[0].clear();
+        f.sparks[3].clear();
+        f.sparks[2].retain(|s| !s.is(Look::Beam));
+        f.sun = self.sun();
+        f.half = (half * cv.w / cv.h, half);
+        f.centre = ((cv.w - stage) / cv.h * half, 0.0);
+        f.pixel = 2.0 * half / (cv.h * pixels_per_point);
+        Some(f)
+    }
+
+    /// Where the sun or moon stands behind the globe, and 1 for the sun.
+    fn sun(&self) -> (f32, f32, f32) {
+        let angle = (self.sim.day.fract() as f32 - 0.25) * std::f32::consts::TAU;
+        let up = if angle.sin() >= 0.0 { 1.0 } else { -1.0 };
+        (-angle.cos() * up * 1.32, angle.sin() * up * 1.20 - 0.42, up.max(0.0))
+    }
+
     /// Clear everything away but the globe, or bring it all back.
     pub fn toggle_bare(&mut self) {
         self.close_card();
@@ -675,6 +815,9 @@ impl App {
         if self.seen != (ptr.x, ptr.y) || ptr.down {
             (self.seen, self.woke) = ((ptr.x, ptr.y), self.clock);
         }
+        if let Some(f) = self.draw_ride(cv, pixels_per_point) {
+            return f;
+        }
         let room = cv.w - if self.bare { 0.0 } else { PANEL_W };
         // The globe glides to the middle of the space it has.
         let stage = cv.w - self.panel_width();
@@ -688,7 +831,7 @@ impl App {
         let (sx, sy) = ((room - SHOP_W) / 2.0, ((cv.h - SHOP_H) / 2.0 - 25.0).max(8.0));
         let on_purse = !self.bare && self.over(room - 112.0, 6.0, 112.0, 46.0);
         let on_tools = self.tool.is_some() && self.over(room - BUILD_W - 10.0, cv.h - 59.0, BUILD_W + 10.0, 24.0);
-        let on_stage = if self.bare { self.over(cv.w - 50.0, cv.h - 27.0, 50.0, 27.0) } else { self.over(room - 215.0, cv.h - 32.0, 215.0, 32.0) };
+        let on_stage = if self.bare { self.over(cv.w - 50.0, cv.h - 27.0, 50.0, 27.0) } else { self.over(room - 251.0, cv.h - 32.0, 251.0, 32.0) };
         // A click outside the shop closes it, unless it was meant for a button.
         if self.shop && ptr.pressed && ptr.x < room && !on_purse && !on_stage && !self.over(sx, sy, SHOP_W, SHOP_H) {
             self.shop = false;
@@ -825,11 +968,9 @@ impl App {
         }
 
         // The sun crosses behind the globe by day, the moon by night.
-        let angle = (self.sim.day.fract() as f32 - 0.25) * std::f32::consts::TAU;
-        let up = if angle.sin() >= 0.0 { 1.0 } else { -1.0 };
         let mut f = self.scene.frame(&self.sim);
         f.sparks[3].extend(ring);
-        f.sun = (-angle.cos() * up * 1.32, angle.sin() * up * 1.20 - 0.42, up.max(0.0));
+        f.sun = self.sun();
         f.half = (cv.w / 2.0 / self.scale() / RS, cv.h / 2.0 / self.scale() / RS);
         let x = self.cam.0 + (cv.w / 2.0 - mid.0) / self.scale();
         f.centre = ((x - CENTRE.0) / RS, (160.0 - self.cam.1) / RS);
@@ -877,7 +1018,7 @@ impl App {
         let (x, y) = (card_x(w.right, room), CARD_Y);
         let decor = if let Subject::Decor(i) = w.who { Some(i) } else { None };
         let pet = if let Subject::Krill(id) | Subject::Bug(id) = w.who { Some(id) } else { None };
-        let tall = 46.0 + c.rows.len() as f32 * 10.4 + lines.len() as f32 * 10.0 + if decor.is_some() || pet.is_some() { 22.0 } else { 0.0 };
+        let tall = 46.0 + c.rows.len() as f32 * 10.4 + lines.len() as f32 * 10.0 + if pet.is_some() { 40.0 } else if decor.is_some() { 22.0 } else { 0.0 };
         w.tall = tall;
         cv.sheet(x, y, CARD_W, tall, 0.95);
         let (l, r) = (x + 11.0, x + CARD_W - 11.0);
@@ -903,6 +1044,10 @@ impl App {
             return None;
         }
         if let Some(id) = pet {
+            if self.button(cv, l, y + tall - 39.0, CARD_W - 22.0, "See through its eyes", false, Some("See the globe as this animal does. V does it too.")) {
+                self.ride(id);
+                return None;
+            }
             for (i, t) in Treat::ALL.into_iter().enumerate() {
                 let (bx, by) = (l + i as f32 * 26.5, y + tall - 21.0);
                 if self.button(cv, bx, by, 24.0, "", false, Some(TREAT_HINTS[i])) {
@@ -1418,8 +1563,8 @@ impl App {
 
     /// Zoom and sound, in the empty corner below the globe.
     fn stage_buttons(&mut self, cv: &mut Canvas, room: f32) {
-        let (x, y) = (room - 168.0, cv.h - 27.0);
-        cv.sheet(x - 44.0, y - 4.0, 208.0, 23.0, 0.975);
+        let (x, y) = (room - 204.0, cv.h - 27.0);
+        cv.sheet(x - 44.0, y - 4.0, 244.0, 23.0, 0.975);
         for (dx, way, hint) in [(-40.0, -1.0f32, "Turn the globe. You can drag it too."), (-20.0, 1.0, "Turn the globe. You can drag it too.")] {
             if self.button(cv, x + dx, y, 17.0, "", false, Some(hint)) {
                 self.turn(way * std::f32::consts::FRAC_PI_4);
@@ -1448,7 +1593,10 @@ impl App {
         if self.button(cv, x + 79.0, y, 44.0, label, self.sound, Some("Turn the ambient sound on or off.")) {
             self.sound = !self.sound;
         }
-        if self.button(cv, x + 126.0, y, 34.0, "Hide", false, Some("Hide everything but the globe. H does it too.")) {
+        if self.button(cv, x + 126.0, y, 33.0, "POV", false, Some("See the globe through an animal's eyes. V does it too.")) {
+            self.toggle_ride();
+        }
+        if self.button(cv, x + 162.0, y, 34.0, "Hide", false, Some("Hide everything but the globe. H does it too.")) {
             self.toggle_bare();
         }
     }
@@ -1964,7 +2112,7 @@ mod tests {
         // Eight presses of a button go all the way round, even when paused.
         app.set_speed(0.0);
         for _ in 0..8 {
-            click(&mut app, &mut cv, 468.0 - 167.0 - 12.0, 360.0 - 15.0);
+            click(&mut app, &mut cv, 468.0 - 203.0 - 12.0, 360.0 - 15.0);
             (0..240).for_each(|_| app.update(1.0 / 60.0));
         }
         assert!((yaw(&app) - rest).abs() < 0.02, "{} {rest}", yaw(&app));
@@ -2052,6 +2200,39 @@ mod tests {
         assert_eq!(app.pearls, 24.0);
         app.close_card();
         assert!(app.treat.is_none());
+    }
+
+    #[test]
+    fn the_globe_can_be_seen_through_an_animal() {
+        let mut app = App::new(3);
+        let mut cv = Canvas::new(640.0, 360.0);
+        (0..60).for_each(|_| app.update(1.0 / 60.0));
+        click(&mut app, &mut cv, 468.0 - 204.0 + 142.0, 360.0 - 18.0);
+        let first = app.ride.as_ref().expect("the button opens it").id;
+        assert_eq!(app.scene.rider, Some(first));
+        // Pressing the view looks about. It does not tap the glass.
+        app.cues.clear();
+        click(&mut app, &mut cv, 230.0, 150.0);
+        assert!(app.cues.is_empty() && app.watch.is_none() && app.ride.is_some());
+        let f = app.draw(&mut cv, Pointer { x: -1.0, y: -1.0, ..Default::default() }, 2.0);
+        assert!(f.pov.is_some() && f.krill.len() + 1 == app.sim.krill.iter().filter(|k| k.placed).count());
+        // Along to the next kind, then hide, show and leave.
+        let bx = 468.0 - 5.0 - 124.0;
+        click(&mut app, &mut cv, bx + 28.0, 360.0 - 22.0);
+        assert!(app.ride.as_ref().is_some_and(|r| r.id != first));
+        click(&mut app, &mut cv, bx + 57.0, 360.0 - 22.0);
+        assert!(app.bare && app.ride.is_some());
+        app.toggle_bare();
+        assert!(app.ride.is_some());
+        click(&mut app, &mut cv, bx + 96.0, 360.0 - 22.0);
+        assert!(app.ride.is_none() && app.scene.rider.is_none());
+        // It opens from a card too, and ends when the animal does.
+        assert!(app.inspect_any("Krill"));
+        app.toggle_ride();
+        let id = app.ride.as_ref().unwrap().id;
+        app.sim.krill.retain(|k| k.lifespan != id);
+        app.update(1.0 / 60.0);
+        assert!(app.ride.is_none() && app.note.is_some());
     }
 
     #[test]

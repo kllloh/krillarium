@@ -24,6 +24,23 @@ uniform vec4 u_grow2;   // weeds shown, mushrooms shown, warmth of weed and of l
 uniform vec4 u_cam;     // clip = (plane - xy) * zw
 uniform vec4 u_extra;
 uniform vec4 u_soil;    // how high tunnels are flooded, wetness of the soil
+uniform vec4 u_eye;     // where an animal's eye is, and 1 when seeing through it
+uniform vec4 u_head;    // the way that animal faces, and how far it has come
+// The way from a point to whoever is looking, and the width of a pixel there.
+vec3 toward(vec3 p) { return u_eye.w > 0.5 ? normalize(u_eye.xyz - p) : u_view.xyz; }
+float fine(vec3 p) { return u_view.w * (u_eye.w > 0.5 ? length(u_eye.xyz - p) : 1.0); }
+// How much pond lies between an animal's eye and a point.
+float pond(vec3 p) {
+    float a = max(u_water.x - p.y, 0.0), b = max(u_water.x - u_eye.y, 0.0), rise = u_eye.y - p.y;
+    float part = abs(rise) < 1e-4 ? step(1e-4, b) : clamp((a - b) / rise, 0.0, 1.0);
+    return length(p - u_eye.xyz) * part;
+}
+// The colour of open water in a direction, for an eye in it.
+vec3 murk(vec3 d) {
+    vec3 c = mix(vec3(0.16, 0.42, 0.50), vec3(0.62, 0.88, 0.90), smoothstep(-0.7, 0.8, d.y));
+    return mix(c, vec3(0.56, 0.69, 0.36), u_water.y * 0.8);
+}
+float haze(float d) { return 1.0 - exp(-d * (1.25 + 2.2 * u_water.y)); }
 const vec3 WHITE = vec3(0.985, 0.992, 0.992);
 // What falls on everything: soft white by day and cool blue by night.
 vec3 page() { return mix(vec3(0.33, 0.43, 0.60), vec3(1.0), u_lamp.w); }
@@ -55,6 +72,16 @@ float unpack(vec4 c) { return dot(c, vec4(1.0, 1.0 / 255.0, 1.0 / 65025.0, 0.0))
 float shade(vec3 p, vec3 n) {
     vec3 s = (u_lvp * vec4(p + n * 0.012, 1.0)).xyz * 0.5 + 0.5;
     float lit = 0.0;
+    if (u_eye.w > 0.5) {
+        // Close up, blend between the map's squares so that they never show.
+        vec2 at = s.xy * 1536.0 - 0.5, f = fract(at);
+        for (int i = -1; i <= 2; i++) for (int j = -1; j <= 2; j++) {
+            vec2 o = vec2(float(i), float(j));
+            vec2 w = mix(vec2(1.0), 1.0 - f, step(o, vec2(-0.5))) * mix(vec2(1.0), f, step(vec2(1.5), o));
+            lit += w.x * w.y * step(s.z - 0.004, unpack(texture2D(shadow, (floor(at) + o + 0.5) / 1536.0)));
+        }
+        return smoothstep(0.10, 0.90, lit / 9.0);
+    }
     for (int i = -1; i <= 1; i++) for (int j = -1; j <= 1; j++) {
         lit += step(s.z - 0.004, unpack(texture2D(shadow, s.xy + vec2(float(i), float(j)) * 0.0013)));
     }
@@ -76,6 +103,11 @@ float caustic(vec2 p) {
 
 // See a point through however much pond lies between it and the viewer.
 vec3 through_water(vec3 c, vec3 p, float clear) {
+    if (u_eye.w > 0.5) {
+        float far = pond(p);
+        c *= mix(vec3(1.0), vec3(0.78, 0.96, 0.98), min(far * 2.0, 1.0));
+        return mix(c, murk(normalize(p - u_eye.xyz)) * page(), haze(far));
+    }
     float up = (u_water.x - p.y) / u_view.y;
     if (up <= 0.0 || dot(p, p) > 1.0) return c;
     float b = dot(p, u_view.xyz);
@@ -106,7 +138,7 @@ vec3 lit(vec3 base, vec3 n, vec3 p, float gloss) {
         float l = dot(d, d);
         c += (base * 0.7 + 0.1) * vec3(1.0, 0.88, 0.50) * u_flies[i].w * exp(-l * 55.0) * (0.4 + 0.6 * max(dot(n, d) / sqrt(l + 1e-5), 0.0));
     }
-    vec3 h = normalize(u_light.xyz + u_view.xyz);
+    vec3 h = normalize(u_light.xyz + toward(p));
     return mix(c, WHITE * page(), gloss * 0.6 * smoothstep(0.90, 1.0, dot(n, h)) * (0.35 + 0.65 * sh));
 }
 
@@ -175,7 +207,7 @@ void main() {
     vec3 n = normalize(v_n), base = v_c.rgb;
     float kind = v_k.x, rank = v_k.y;
     bool leafy = v_c.a < 0.5;
-    if (leafy && dot(n, u_view.xyz) < 0.0) n = -n;
+    if (leafy && dot(n, toward(v_p)) < 0.0) n = -n;
     if (kind > 0.5 && kind < 1.5) {
         base = mix(base, vec3(0.62, 0.48, 0.30) * (0.6 + base.g * 0.6), u_water.w);
     }
@@ -188,7 +220,7 @@ void main() {
     // Every green leans towards one soft sage, so the planting reads as a whole.
     float green = smoothstep(0.0, 0.08, base.g - max(base.r, base.b));
     if (kind > 0.5) base = mix(base, vec3(0.80, 1.16, 0.88) * dot(base, vec3(0.30, 0.59, 0.11)), 0.60 * green);
-    if (u_extra.z > 0.5) { keep = 0.9; n = normalize(n + u_view.xyz * 0.7 + vec3(0.0, 0.5, 0.0)); }
+    if (u_extra.z > 0.5) { keep = 0.9; n = normalize(n + toward(v_p) * 0.7 + vec3(0.0, 0.5, 0.0)); }
     vec3 raw = base;
     // Snow settles on the lid, never inside.
     float snowed = 0.0;
@@ -235,12 +267,12 @@ void main() {
         vec2 ring = normalize(p.xz) * 1.6;
         float wave = (noise(ring + 20.0) - 0.5) * 0.07;
         keep = 0.9;
-        float top = v_c.b, e = u_view.w;
+        float top = v_c.b, e = fine(p);
         c = mix(sand, earth, smoothstep(0.50, 0.46, v_c.r));
         c = mix(c, vec3(0.45, 0.385, 0.35), smoothstep(0.0, 0.002 + e, top - 0.10 - wave));
         c = mix(c, vec3(0.80, 0.71, 0.60), smoothstep(0.0, 0.002 + e, -0.70 - wave - p.y));
         c = mix(c, vec3(0.70, 0.71, 0.70), smoothstep(0.0, 0.002 + e, -0.775 - wave * 0.6 - p.y));
-        n = normalize(n + u_view.xyz * 0.6 + vec3(0.0, 0.5, 0.0));
+        n = normalize(n + toward(p) * 0.6 + vec3(0.0, 0.5, 0.0));
         // Tunnels, with water standing in them up to the level the soil holds.
         float open = texture2D(burrows, vec2(a / 6.2831853, (p.y + 0.72) / 1.04)).r;
         float hole = smoothstep(0.44, 0.56, open) * step(0.004, top);
@@ -339,7 +371,7 @@ void main() {
     vec3 c = lit(base, n, v_p, eye ? 0.9 : v_c.a > 1.5 ? 0.7 : 0.35);
     if (v_k.y < 0.5) {
         // Krill are faintly clear, so light shows through their edges.
-        float rim = 1.0 - max(dot(n, u_view.xyz), 0.0);
+        float rim = 1.0 - max(dot(n, toward(v_p)), 0.0);
         c += base * page() * 0.16 * rim * rim;
     } else if (v_c.a > 2.5) {
         c = mix(base * 0.8 * page(), vec3(1.0, 0.98, 0.58), v_k.z);
@@ -358,12 +390,105 @@ varying vec2 q;
 void main() { q = in_corner / u_cam.zw + u_cam.xy; gl_Position = vec4(in_corner, 0.0, 1.0); }"#)
 }
 
-/// A plain, softly lit room: one disc for the sun or moon, and two quiet
-/// curves of land in the season's colour.
-pub fn room_frag() -> String {
+/// The room as an animal sees it, in any direction.
+const OUTSIDE: &str = r#"
+vec3 outside(vec3 d, vec4 sun) {
+    float day = u_lamp.w;
+    vec3 near = vec3(0.86, 0.91, 0.85) * u_season.x + vec3(0.90, 0.91, 0.80) * u_season.y
+              + vec3(0.94, 0.87, 0.79) * u_season.z + vec3(0.95, 0.97, 0.98) * u_season.w;
+    vec3 c = mix(vec3(0.955, 0.960, 0.955), vec3(0.80, 0.875, 0.905), smoothstep(-0.05, 0.9, d.y));
+    c = mix(c, near, 0.18);
+    vec3 dark = mix(vec3(0.150, 0.200, 0.255), vec3(0.070, 0.100, 0.145), smoothstep(-0.1, 0.8, d.y));
+    float round = atan(d.z, d.x);
+    vec2 g = vec2(round * 6.0, d.y * 9.0), s = floor(g), f = fract(g) - 0.5;
+    dark += 0.40 * step(0.86, hash(s + 3.0)) * smoothstep(0.05, 0.02, length(f + 0.6 * vec2(hash(s) - 0.5, hash(s + 9.0) - 0.5))) * smoothstep(0.9, 0.6, d.y);
+    c = mix(dark, c, day);
+    float off = length(d - sun.xyz), R = mix(0.10, 0.14, sun.w), px = u_view.w;
+    vec3 disc = mix(vec3(0.80, 0.85, 0.90), vec3(1.0, 0.965, 0.885), sun.w);
+    c = mix(c, disc, (0.16 * smoothstep(0.75, R, off) + 0.88 * smoothstep(R + px, R - px, off)) * mix(0.75, 1.0, day));
+    for (int i = 0; i < 2; i++) {
+        float k = float(i);
+        float top = 0.10 - k * 0.13 + 0.065 * sin(round * (2.0 + k) + 1.0 + k * 2.4) + 0.025 * sin(round * 5.0 + k * 4.0);
+        c = mix(c, mix(vec3(0.115, 0.155, 0.200) * (1.0 - 0.12 * k) + near * 0.02, near * (0.93 - 0.06 * k), day), smoothstep(px, -px, d.y - top));
+    }
+    return c;
+}
+vec3 ray(vec2 q) { return normalize(u_right.xyz * q.x + u_up.xyz * q.y - u_view.xyz); }
+"#;
+
+/// A worm's view: the tunnel it is in, with a window where it meets the glass.
+/// u_extra is the sun; u_soil.zw are how deep it is and how close to the glass.
+pub fn tunnel_frag() -> String {
+    format!("{COMMON}{OUTSIDE}{}", r#"
+varying vec2 q;
+void main() {
+    vec3 d = ray(q), f = u_head.xyz;
+    // Where this line of sight meets a round tunnel along its heading.
+    float on = dot(d, f);
+    vec3 off = d - f * on;
+    float t = 0.034 / max(length(off), 0.02);
+    vec3 side = normalize(off + 1e-5);
+    vec3 r = normalize(cross(f, vec3(0.0, 1.0, 0.0))), u = cross(r, f);
+    float a = atan(dot(side, u), dot(side, r)), z = on * t * 26.0 + u_head.w * 26.0;
+    // Walls pressed smooth in rings, with grit and a few pale roots.
+    vec2 at = vec2(a * 1.9099, z);
+    vec2 wrap = vec2(cos(a), sin(a)) * 2.2;
+    float lump = noise(wrap + vec2(z * 0.9, z * 0.35)) * 0.6 + noise(wrap * 2.3 + z * 1.7) * 0.4;
+    float ring = sin(z * 5.0 + lump * 3.0);
+    vec3 c = mix(vec3(0.40, 0.31, 0.26), vec3(0.60, 0.49, 0.41), lump);
+    c *= 0.94 + 0.06 * ring;
+    vec2 cell = floor(at * 1.5), g = fract(at * 1.5) - 0.5;
+    float stone = length((g + 0.5 * vec2(hash(cell + 2.0) - 0.5, hash(cell + 7.0) - 0.5)) * vec2(1.0, 1.4));
+    float has = step(0.80, hash(cell)) * step(abs(a), 2.8);
+    float big = 0.14 + 0.12 * hash(cell + 4.0);
+    c = mix(c, mix(vec3(0.72, 0.68, 0.62), vec3(0.58, 0.60, 0.61), hash(cell + 5.0)), has * smoothstep(big, big - 0.05, stone));
+    for (int i = 0; i < 3; i++) {
+        float k = float(i);
+        float line = a - (0.9 + k * 0.75 + 0.35 * sin(z * 0.8 + k * 2.0) + 0.12 * sin(z * 2.3 + k));
+        c = mix(c, vec3(0.86, 0.80, 0.68), 0.85 * smoothstep(0.05, 0.03, abs(line)) * step(0.45, noise(vec2(z * 0.35 + k * 9.0, k))));
+    }
+    // A little light reaches in, and is lost further on.
+    float deep = t * max(abs(on), 0.0);
+    float dim = mix(0.20, 1.05, exp(-deep * 9.0));
+    c *= dim * mix(vec3(1.0), vec3(0.62, 0.72, 0.95), 1.0 - u_lamp.w) * (0.45 + 0.55 * u_lamp.w);
+    c *= 0.80 + 0.28 * side.y;
+    // Against the glass, one wall is a window.
+    vec3 out_ = normalize(u_eye.xyz);
+    float pane = dot(side, out_) - 0.06 * (lump - 0.5);
+    float open = smoothstep(0.50, 0.56, pane) * u_soil.w * smoothstep(0.30, 0.12, deep);
+    vec3 view = outside(d, u_extra);
+    view = mix(view, vec3(1.0) * page(), 0.35 * smoothstep(0.035, 0.0, abs(pane - 0.60)));
+    c = mix(c, view, open);
+    // Flood water stands at one level everywhere in the soil.
+    float y = u_eye.y + d.y * t, lap = u_soil.x + 0.0012 * sin(z * 2.0 + u_gnd.w * 1.6);
+    float wet = smoothstep(lap + 0.0008, lap - 0.0008, y);
+    c = mix(c, mix(c, vec3(0.36, 0.68, 0.76) * page() * dim, 0.62), wet * smoothstep(0.34, 0.16, deep));
+    gl_FragColor = vec4(c, u_soil.z);
+}"#)
+}
+
+/// The edges of an animal's sight: a soft dark frame, and lids that close.
+/// u_extra.x is how far they are open.
+pub fn lids_frag() -> String {
     format!("{COMMON}{}", r#"
 varying vec2 q;
 void main() {
+    vec2 at = q * u_cam.zw;
+    float open = u_extra.x, bow = 1.0 - 0.28 * min(at.x * at.x, 1.6) * (1.0 - open);
+    float gap = open * 1.75 * bow;
+    float lid = smoothstep(gap - 0.05 - 0.25 * open, gap + 0.02, abs(at.y + 0.10 * (1.0 - open)));
+    float edge = 0.20 * smoothstep(0.85, 1.9, length(at));
+    gl_FragColor = vec4(mix(vec3(0.10, 0.14, 0.18), vec3(0.13, 0.11, 0.12), lid), max(lid * 0.97, edge));
+}"#)
+}
+
+/// A plain, softly lit room: one disc for the sun or moon, and two quiet
+/// curves of land in the season's colour.
+pub fn room_frag() -> String {
+    format!("{COMMON}{OUTSIDE}{}", r#"
+varying vec2 q;
+void main() {
+    if (u_eye.w > 0.5) { gl_FragColor = vec4(outside(ray(q), u_extra), 1.0); return; }
     vec2 at = (q - u_cam.xy) * u_cam.zw;          // -1 to 1 over the window
     float px = u_view.w, day = u_lamp.w;
     vec3 near = vec3(0.86, 0.91, 0.85) * u_season.x + vec3(0.90, 0.91, 0.80) * u_season.y
@@ -408,7 +533,7 @@ void main() { gl_FragColor = vec4(texture2D(picture, q).rgb, 1.0); }"#;
 
 /// The glass, twice: u_extra.x is 0 for the far side and 1 for the near side.
 pub fn glass_frag() -> String {
-    format!("{COMMON}{}", r#"
+    format!("{COMMON}{OUTSIDE}{}", r#"
 varying vec2 q;
 // Distance to an arc of the given radius, centred on angle a, half-width w.
 float arc(vec2 p, float a, float w, float r) {
@@ -418,6 +543,23 @@ float arc(vec2 p, float a, float w, float r) {
     return length(p - r * vec2(cos(ang), sin(ang)));
 }
 void main() {
+    if (u_eye.w > 0.5) {
+        // From inside: the wall curving away, with two long soft reflections.
+        vec3 d = ray(q);
+        float b = dot(u_eye.xyz, d);
+        vec3 p = u_eye.xyz + d * (sqrt(max(b * b - dot(u_eye.xyz, u_eye.xyz) + 1.0, 0.0)) - b);
+        // Glass with a pond behind it is never quite clear.
+        float deep = pond(p), far = max(haze(deep), 0.50 * smoothstep(0.0, 0.03, deep)), round = atan(p.z, p.x);
+        float s = smoothstep(0.17, 0.0, abs(abs(mod(round + p.y * 0.25, 2.0944) - 1.0472) - 0.22));
+        s *= smoothstep(0.10, 0.35, p.y) * smoothstep(0.88, 0.55, p.y);
+        float graze = pow(1.0 - abs(dot(d, p)), 3.0);
+        float a = 0.10 + 0.22 * s + 0.5 * graze;
+        // Where the water meets the glass it draws a fine bright line.
+        a = max(a, 0.7 * smoothstep(0.008 + u_view.w, 0.004, abs(p.y - u_water.x)));
+        vec3 c = mix(WHITE * page(), murk(d) * page(), far);
+        gl_FragColor = vec4(c, mix(a, 1.0, far));
+        return;
+    }
     float r = length(q), px = u_view.w;
     if (r > 1.03) discard;
     float inside = smoothstep(1.0 + px, 1.0 - px, r);
@@ -474,7 +616,7 @@ void main() {
     for (int i = 0; i < 8; i++) {
         vec4 k = u_ripples[i];
         float d = length(p - k.xy) - k.z * 0.16;
-        float th = 0.0014 + u_view.w * 0.9;
+        float th = 0.0014 + fine(v_p) * 0.9;
         shine += k.w * 0.8 * smoothstep(th, th * 0.3, abs(d));
     }
     // A single clean line where water meets the bank, the stones and the glass.
@@ -482,8 +624,31 @@ void main() {
     float lap = 0.005 + 0.003 * sin(t * 0.8 + p.x * 9.0 + p.y * 6.0) + wob * 0.004;
     shine = max(shine, 0.80 * smoothstep(lap + 0.003, lap, depth));
     shine = max(shine, 0.80 * smoothstep(0.010, 0.007, v_c.g));
-    shine = max(shine, 0.85 * smoothstep(R - 0.0075 - u_view.w, R - 0.0065, r));
+    shine = max(shine, 0.85 * smoothstep(R - 0.0075 - fine(v_p), R - 0.0065, r));
     a = max(a, min(shine, 0.9));
+    if (u_eye.w > 0.5) {
+        vec3 d = normalize(v_p - u_eye.xyz);
+        float tilt = abs(d.y) + 0.10 * (noise(p * 13.0 + t * 0.5) - 0.5) + 0.05 * (noise(p * 31.0 - t * 0.6) - 0.5);
+        if (u_eye.y < u_water.x) {
+            // From below, the world shows through a bright window overhead, and
+            // beyond its edge the surface is a mirror.
+            float mirror = smoothstep(0.66, 0.54, tilt);
+            // The mirror shows what lies past the glass, as dimly as the water does.
+            vec3 e = vec3(d.x, -d.y, d.z);
+            float b = dot(v_p, e), on = sqrt(max(b * b - dot(v_p, v_p) + 1.0, 0.0)) - b;
+            vec3 back = mix(vec3(0.80, 0.88, 0.86), murk(e), max(haze(on), 0.50));
+            c = mix(vec3(0.86, 0.97, 0.98), back, mirror);
+            a = max(mix(0.20, 0.94, mirror), smoothstep(0.05, 0.0, abs(tilt - 0.64)) * 0.75);
+            a = max(a, min(shine, 0.9) * 0.8);
+            float far = haze(length(v_p - u_eye.xyz));
+            gl_FragColor = vec4(mix(mix(c, WHITE, min(shine, 1.0) * 0.6), murk(d), far) * page(), max(a, far) * smoothstep(-0.022, -0.008, depth));
+            return;
+        }
+        // From above, it reflects the pale room more and more with distance.
+        float sky = pow(1.0 - clamp(tilt, 0.0, 1.0), 4.0);
+        c = mix(c, vec3(0.90, 0.955, 0.965), sky);
+        a = max(a, 0.22 + 0.55 * sky);
+    }
     // There is no waterline where earth fills the glass.
     a *= smoothstep(-0.022, -0.008, depth);
     c = mix(c, WHITE, min(shine, 1.0));
@@ -507,9 +672,14 @@ void main() {
     vec3 p = i_pos.xyz;
     v_c = i_color;
     float up = (u_water.x - p.y) / u_view.y;
+    if (u_eye.w > 0.5) {
+        up = 0.0;
+        // Nothing may fill the view by drifting into the eye.
+        v_c.a *= smoothstep(0.03, 0.14, length(p - u_eye.xyz)) * (1.0 - 0.8 * haze(pond(p)));
+    }
     if (up > 0.0 && dot(p, p) < 1.0) v_c.rgb = mix(v_c.rgb, vec3(0.34, 0.54, 0.54), (1.0 - exp(-up * 1.0)) * (1.0 - i_shape.w) * 0.6);
     v_c.rgb *= mix(page(), vec3(1.0), i_shape.w);
-    v_s = vec3(i_shape.x, i_shape.w, u_view.w / max(i_pos.w, 1e-5));
+    v_s = vec3(i_shape.x, i_shape.w, fine(p) / max(i_pos.w, 1e-5));
     gl_Position = u_vp * vec4(p + u_right.xyz * o.x + u_up.xyz * o.y, 1.0);
 }"#)
 }

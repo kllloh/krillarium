@@ -17,6 +17,10 @@ Carbon, oxygen, nutrients and water are never created or destroyed. They only mo
 - Beetles eat fallen litter. Fireflies sip from the ferns and glow after dark.
 - Worms turn litter into nutrients and loosen the soil, so land plants grow up to 15% faster. They need it damp.
 
+### Through their eyes
+
+Click an animal and press **See through its eyes**, or press **POV** to start with one that is awake. Swim under the mirror of the pond's surface, walk among the ferns as a beetle, fly at night as a firefly, or follow a worm along its tunnels. Drag to look around and scroll to widen or narrow the view. The eyes blink, and they droop when the animal sleeps.
+
 ### Pearls and the shop
 
 A healthy tank earns pearls: 8 a day while thriving, 4 while stable and 2 while strained. Press **Shop** to spend them.
@@ -134,6 +138,8 @@ Tap bare glass or open water to startle whatever is near. Hover over any control
 | `Space`, `1` `2` `3` | Pause and speed |
 | `Esc` | Close a card, the shop or the tools, or show the panels again |
 | `M` | Sound on or off |
+| `V`, **POV** | See the globe through an animal's eyes, or come back |
+| `N` | While doing so, move on to another kind of animal |
 | `H`, **Hide** | Hide everything but the globe, or bring it back |
 | `F` | Full screen |
 
@@ -183,6 +189,7 @@ If a computer cannot keep up, the game lowers the resolution of the picture, but
 | `src/shaders.rs` | Lighting, water, glass and particle drawings |
 | `src/gfx.rs` | Draws each frame on the graphics card |
 | `src/audio.rs` | The sound generator |
+| `src/pov.rs` | The camera that rides on an animal |
 | `src/canvas.rs` | Panel shapes, colours and lettering |
 | `src/save.rs`, `docs/save.js` | Where the saved tank is kept |
 | `src/ui.rs` | Panel, readings and messages |

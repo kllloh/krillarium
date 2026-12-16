@@ -5,6 +5,7 @@ mod genes;
 mod gfx;
 mod land;
 mod models;
+mod pov;
 mod save;
 mod scene;
 mod shaders;
@@ -199,8 +200,16 @@ async fn run() {
         if mq::is_key_pressed(mq::KeyCode::Escape) {
             if app.bare {
                 app.toggle_bare();
+            } else if app.ride.is_some() {
+                app.leave_ride();
             }
             app.close_card();
+        }
+        if mq::is_key_pressed(mq::KeyCode::V) {
+            app.toggle_ride();
+        }
+        if mq::is_key_pressed(mq::KeyCode::N) && app.ride.is_some() {
+            app.ride_next(1);
         }
         if mq::is_key_pressed(mq::KeyCode::H) {
             app.toggle_bare();
@@ -327,6 +336,16 @@ async fn shot(mut screen: Screen, path: &str) {
     if let Some(what) = arg("--pick") {
         assert!(app.inspect_any(&what), "no {what} in sight");
         (0..40).for_each(|_| app.update(1.0 / 60.0));
+    }
+    if let Some(kind) = arg("--pov") {
+        let hops: usize = arg("--hop").map_or(0, |h| h.parse().unwrap());
+        for _ in 0..=hops * 4 + ["krill", "beetle", "firefly", "worm"].iter().position(|k| *k == kind).unwrap() {
+            app.ride_next(1);
+        }
+        if let Some((x, y)) = arg("--look").and_then(|a| a.split_once(',').map(|(x, y)| (x.parse().unwrap(), y.parse().unwrap()))) {
+            app.ride.as_mut().unwrap().look(x, y);
+        }
+        (0..60).for_each(|_| app.update(1.0 / 60.0));
     }
     // The window may need a moment to reach its full size.
     for _ in 0..4 {

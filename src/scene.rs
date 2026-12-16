@@ -110,6 +110,8 @@ pub struct Scene {
     beads: Vec<Bead>,
     /// Smoothed headings, so that creatures turn rather than flip.
     facing: Vec<(f64, Vec3)>,
+    /// Whose eyes the globe is seen through, if anyone's.
+    pub rider: Option<f64>,
     pub time: f32,
     glow: f32,
     grown: [f32; 6],
@@ -144,6 +146,7 @@ impl Scene {
             ripples: vec![],
             beads: (0..140).map(|_| Bead { around: rng.f(), fall: rng.f(), size: rng.f() }).collect(),
             facing: vec![],
+            rider: None,
             time: 0.0,
             eye: Eye::at(0.0),
             glow: 0.6,
@@ -1316,14 +1319,14 @@ impl Scene {
         f.ripples = self.ripples.iter().map(|r| vec4(r.0.x, r.0.y, r.1, r.2 * (1.0 - r.1 / 1.7).powf(1.5))).collect();
 
         let dark = self.darkness();
-        for (n, k) in sim.krill.iter().enumerate().filter(|(_, k)| k.placed) {
+        for (n, k) in sim.krill.iter().enumerate().filter(|(_, k)| k.placed && self.rider != Some(k.lifespan)) {
             let d = self.facing.get(n).map_or(AHEAD, |d| d.1);
             let size = krill_size(k);
             let nap = k.sleep.max(0.0);
             let p = to_globe(k.pos) + Vec3::Y * 0.005 * nap * (self.time * 1.1 + k.lifespan as f32 * 9.0).sin();
             f.krill.push(Creature { pos: [p.x, p.y, p.z, size], dir: [d.x, d.y, d.z, k.phase], tint: [1.0 - smooth(0.2, 0.75, k.health as f32), 0.0, hue(&k.genes), self.lids(k.lifespan, nap)] });
         }
-        for (n, b) in sim.bugs.iter().enumerate().filter(|(_, b)| b.placed) {
+        for (n, b) in sim.bugs.iter().enumerate().filter(|(_, b)| b.placed && self.rider != Some(b.lifespan)) {
             let d = self.facing.get(sim.krill.len() + n).map_or(AHEAD, |d| d.1);
             let p = to_globe(b.pos);
             let nap = b.sleep.max(0.0);
@@ -1395,6 +1398,45 @@ impl Scene {
             f.sparks[layer].push(Spark::new(m.look, m.p, size, c, turn, stretch, m.glow));
         }
         f
+    }
+
+    /// What an animal sees from, and which way. `None` once it has died.
+    pub fn gaze(&self, id: f64, sim: &Sim) -> Option<crate::pov::Gaze> {
+        let ahead = self.facing.iter().find(|f| f.0 == id).map_or(AHEAD, |f| f.1);
+        // The eyes never leave the globe, or go into the ground.
+        let keep = |p: Vec3, over: f32, roof: f32| {
+            let p = p.clamp_length_max(0.93);
+            vec3(p.x, p.y.min(roof).max(self.floor(p) + over), p.z)
+        };
+        let blink = |nap: f32| self.lids(id, nap) > 1.5;
+        // Near the glass it looks along it, not out at the empty room.
+        let inward = |p: Vec3, d: Vec3| {
+            let out = vec3(p.x, 0.0, p.z).normalize_or_zero();
+            let k = d.dot(out).max(0.0) * smooth(0.35, 0.80, p.length());
+            let along = out.cross(Vec3::Y) * if d.dot(out.cross(Vec3::Y)) < 0.0 { -1.0 } else { 1.0 };
+            (d - out * k * 1.35 + along * k * 0.7).try_normalize().unwrap_or(d)
+        };
+        if let Some(k) = sim.krill.iter().find(|k| k.lifespan == id && k.placed) {
+            let nap = k.sleep.max(0.0);
+            let at = keep(to_globe(k.pos) + ahead * krill_size(k) * 0.45, 0.018, Self::level_y(sim) - 0.016);
+            return Some(crate::pov::Gaze { at, dir: inward(at, ahead), sleep: nap, blink: blink(nap), buried: 0.0, pane: false });
+        }
+        let b = sim.bugs.iter().find(|b| b.lifespan == id && b.placed)?;
+        let (p, nap) = (to_globe(b.pos), b.sleep.max(0.0));
+        let flat = |k: f32| vec3(ahead.x, ahead.y * k, ahead.z).normalize();
+        let gaze = |at, dir, buried, pane| Some(crate::pov::Gaze { at, dir, sleep: nap, blink: blink(nap), buried, pane });
+        match b.kind {
+            BugKind::Worm => {
+                let pane = at_glass(p);
+                let at = p + ahead * worm_size(b) * 0.42 + Vec3::Y * 0.010;
+                let under = self.land.base(vec2(at.x, at.z)) - at.y;
+                let buried = if pane { 1.0 } else { smooth(-0.012, 0.004, under) };
+                let at = if buried > 0.5 { at.clamp_length_max(0.985) } else { keep(at, 0.014, 9.0) };
+                gaze(at, if pane { ahead } else { flat(0.5) }, buried, pane)
+            }
+            BugKind::Beetle => gaze(keep(p + flat(0.0) * 0.026 + Vec3::Y * 0.016, 0.026, 9.0), inward(p, flat(0.6)), 0.0, false),
+            BugKind::Firefly => gaze(keep(p + flat(0.0) * 0.022 + Vec3::Y * 0.006, 0.026, 9.0), inward(p, flat(0.6)), 0.0, false),
+        }
     }
 
     /// How closed the eyes are: sleep, plus 2 during a blink.
