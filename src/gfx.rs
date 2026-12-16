@@ -160,6 +160,7 @@ pub struct Frame {
     pub krill: Vec<Creature>,
     pub beetles: Vec<Creature>,
     pub fireflies: Vec<Creature>,
+    pub worms: Vec<Creature>,
     /// Particles: in the room behind, under water, in the air, and in front.
     pub sparks: [Vec<Spark>; 4],
 }
@@ -198,7 +199,7 @@ pub struct Gfx {
     shadow_pass: RenderPass,
     shadow_map: TextureId,
     square: Model,
-    creatures: [(Model, BufferId); 3],
+    creatures: [(Model, BufferId); 4],
     sparks: [BufferId; 4],
     shapes: BufferId,
     fittings: Model,
@@ -298,7 +299,7 @@ impl Gfx {
             ib: ctx.new_buffer(BufferType::IndexBuffer, BufferUsage::Immutable, BufferSource::slice(&models::SQUARE_INDEX)),
             n: 6,
         };
-        let creatures = [models::krill(), models::beetle(), models::firefly()]
+        let creatures = [models::krill(), models::beetle(), models::firefly(), models::worm()]
             .map(|m| (upload(ctx, &m), ctx.new_buffer(BufferType::VertexBuffer, BufferUsage::Stream, BufferSource::empty::<Creature>(MAX_CREATURES))));
         let sparks = [0; 4].map(|_| ctx.new_buffer(BufferType::VertexBuffer, BufferUsage::Stream, BufferSource::empty::<Spark>(MAX_SPARKS)));
         let shapes = ctx.new_buffer(BufferType::VertexBuffer, BufferUsage::Stream, BufferSource::empty::<Shape>(MAX_SHAPES));
@@ -412,8 +413,7 @@ impl Gfx {
         let light = vec3(-0.16, 1.0, 0.46).normalize();
         let day = (f.glow * 1.5).clamp(0.0, 1.0);
         let mix = |a: Vec3, b: Vec3| a.lerp(b, day);
-        let [_, _, autumn, winter] = f.seasons;
-        let lamp = vec3(1.0, 0.93, 0.80) + vec3(0.04, -0.05, -0.14) * autumn + vec3(-0.08, 0.0, 0.12) * winter;
+        let lamp = vec3(1.0, 0.93, 0.80);
         // At night a little moonlight keeps the shapes readable.
         let lamp = mix(vec3(0.42, 0.60, 1.0), lamp);
         let strength = 0.26 + 0.66 * day;
@@ -453,7 +453,7 @@ impl Gfx {
             flies,
         };
         let shadow = [self.shadow_map];
-        let herds = [&f.krill, &f.beetles, &f.fireflies];
+        let herds = [&f.krill, &f.beetles, &f.fireflies, &f.worms];
         for ((_, b), items) in self.creatures.iter().zip(herds) {
             if !items.is_empty() {
                 ctx.buffer_update(*b, BufferSource::slice(&items[..items.len().min(MAX_CREATURES)]));
@@ -549,7 +549,7 @@ impl Gfx {
         u.extra.x = 1.0;
         set(ctx, &self.glass, &u);
         model(ctx, &self.square, &[]);
-        u.extra.x = 0.0;
+        u.extra = vec4(0.0, 0.0, 1.0, 0.0);
         set(ctx, &self.solid, &u);
         model(ctx, &self.fittings, &shadow);
         u.extra.x = line * 1.1;

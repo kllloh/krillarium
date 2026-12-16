@@ -114,7 +114,7 @@ pub struct App {
     /// The shop is showing its animals.
     pub living: bool,
     /// Each kind's average traits when last reported on.
-    told: Option<[Genes; 6]>,
+    told: Option<[Genes; 7]>,
     placing: Option<Placing>,
     /// The tool in hand, while building.
     pub tool: Option<Tool>,
@@ -266,12 +266,16 @@ impl App {
     fn report(&mut self) {
         let many = |s: &Sim, k: Kind| match k {
             Kind::Krill => s.krill.len(),
-            Kind::Beetle | Kind::Firefly => s.bugs.len() / 2,
+            Kind::Beetle | Kind::Firefly | Kind::Worm => s.bugs.iter().filter(|b| b.kind.kind() == k).count(),
             _ => 99,
         };
         let sim = &self.sim;
         let Some(told) = &mut self.told else {
-            self.told = Some(Kind::ALL.map(|k| sim.strain(k).unwrap_or_default()));
+            let mut now = [Genes::default(); 7];
+            for k in Kind::ALL {
+                now[k as usize] = sim.strain(k).unwrap_or_default();
+            }
+            self.told = Some(now);
             return;
         };
         if self.note.is_some() {
@@ -512,7 +516,7 @@ impl App {
         let s = &self.sim;
         let [spring, summer, autumn, winter] = s.seasons().map(|v| v as f32);
         let night = self.scene.darkness();
-        let insects = (s.bugs.len() as f32 / 12.0).min(1.0);
+        let insects = (s.bugs.iter().filter(|b| b.kind.kind() != Kind::Worm).count() as f32 / 12.0).min(1.0);
         let pond = (s.pond as f32 / 80.0).min(1.2);
         let hush = if s.krill.is_empty() { 0.5 } else { 1.0 };
         let chord = |w: f32| w * 0.42 * hush;
@@ -524,7 +528,7 @@ impl App {
             0.30 * pond,
             0.50 * s.ctl.pump as f32,
             0.45 * s.ctl.mist as f32,
-            0.40 * night * insects * (0.3 + 0.7 * summer + 0.3 * autumn),
+            0.30 * night * insects,
             0.45 * (1.0 - night) * (spring + 0.4 * summer),
             0.5 * winter + 0.15 * autumn,
         ]
@@ -903,6 +907,15 @@ impl App {
                 cv.line((x - 5.0, y), (x + 4.0, y), 0.4, INK);
                 cv.dot(x + 6.5, y, 2.5, if fly { CORAL } else { INK });
             }
+            13 => {
+                let spot = |i: i32| (x - 8.5 + i as f32 * 1.7, y + (i as f32 * 0.95).sin() * 3.4);
+                for i in 0..10 {
+                    cv.line(spot(i), spot(i + 1), if i == 6 { 2.6 } else { 2.1 }, if i == 6 { rgb(0xf6bfa8) } else { rgb(0xe08a82) });
+                }
+                let (hx, hy) = spot(10);
+                cv.dot(hx + 0.4, hy - 1.2, 1.0, FOAM);
+                cv.dot(hx + 0.7, hy - 1.2, 0.5, INK);
+            }
             _ => {
                 let wall = rgb(0xf2d19e);
                 for (dx, top, w) in [(-7.5, -1.0, 4.5), (3.0, -1.0, 4.5), (-3.0, -4.0, 6.0)] {
@@ -1005,17 +1018,15 @@ impl App {
                 self.restock(i);
             }
         }
-        for (i, l) in wrap("They are swapped for dead matter of the same weight.", 31).iter().enumerate() {
-            cv.text(l, x + 26.0 + w, y + 97.0 + i as f32 * 10.0, 7.8, AQUA, Align::Left);
-        }
+        cv.text("Swapped for dead matter of the same weight", x + SHOP_W - 14.0, y + 31.5, 7.4, AQUA, Align::Right);
 
         let top = y + 137.0;
         cv.text("How each kind has evolved", x + 14.0, top, 8.6, SAND, Align::Left);
         let cols = [x + 14.0, x + 102.0, x + 154.0, x + 214.0, x + SHOP_W - 14.0];
         for (i, k) in Kind::ALL.into_iter().enumerate() {
-            let ty = top + 15.0 + i as f32 * 17.0;
-            let c = [CORAL, SKY, SAND, AQUA, MOSS, LEAF][i];
-            if self.over(x, ty - 4.0, SHOP_W, 17.0) {
+            let ty = top + 14.0 + i as f32 * 15.0;
+            let c = [CORAL, SKY, SAND, ROSE, AQUA, MOSS, LEAF][i];
+            if self.over(x, ty - 3.5, SHOP_W, 15.0) {
                 self.hint = Some(k.explain());
             }
             cv.dot(cols[0] + 3.0, ty + 4.0, 2.6, c);
@@ -1234,7 +1245,7 @@ impl App {
         let pct = |v: f64| format!("{:.0}%", v * 100.0);
         self.slider(cv, 0, y, "Light", pct(c.light), "Feeds plants and algae. Too much scorches moss.");
         self.slider(cv, 1, y + 20.0, "Day length", format!("{:.0} h", c.hours()), "Hours of lamp each day. Plants use oxygen at night.");
-        self.slider(cv, 2, y + 40.0, "Heater", format!("{:.0}C", c.thermostat()), "Room temperature drifts by season. Use this to correct it.");
+        self.slider(cv, 2, y + 40.0, "Heater", format!("{:.0}C", c.thermostat()), "How warm it is inside the glass. The lamp adds a little by day.");
         self.slider(cv, 3, y + 60.0, "Air pump", pct(c.pump), "Mixes oxygen from the air into the pond.");
         self.slider(cv, 4, y + 80.0, "Mist", pct(c.mist), "Lifts pond water onto the soil. The pond drops as it rises.");
         self.slider(cv, 5, y + 100.0, "Minerals", pct(c.minerals), "Releases nutrients from stone. Feeds plants, and blooms.");
@@ -1299,7 +1310,7 @@ impl App {
         self.gauge(cv, y + 44.0, "Algae", format!("{:.1}", s.algae), s.algae / 50.0, (0.016, 0.6));
         self.gauge(cv, y + 55.0, "Plants", format!("{:.0}", s.plants()), s.plants() / 80.0, (0.15, 99.0));
         self.gauge(cv, y + 66.0, "Krill", format!("{}", s.krill.len()), s.krill.len() as f64 / 80.0, (0.06, 99.0));
-        self.gauge(cv, y + 77.0, "Bugs", format!("{}", s.bugs.len()), s.bugs.len() as f64 / 40.0, (0.0, 99.0));
+        self.gauge(cv, y + 77.0, "Bugs", format!("{}", s.bugs.len()), s.bugs.len() as f64 / 75.0, (0.0, 99.0));
         y += 89.0;
 
         // The last hundred days or so of every living thing.
@@ -1311,12 +1322,13 @@ impl App {
         let points = n.min(64);
         // Each line has its own scale, so that all of them can be read.
         type Reading = fn(&Sample) -> Option<f32>;
-        let lines: [(&str, Colour, f32, Reading); 5] = [
+        let lines: [(&str, Colour, f32, Reading); 6] = [
             ("Plants", MOSS, 80.0, |h| Some(h.plants)),
             ("Algae", LEAF, 50.0, |h| Some(h.algae)),
             ("Beetles", SKY, 30.0, |h| h.bugs.map(|b| b[0])),
             ("Fireflies", SAND, 30.0, |h| h.bugs.map(|b| b[1])),
             ("Krill", CORAL, 80.0, |h| Some(h.krill)),
+            ("Worms", ROSE, 30.0, |h| h.bugs.map(|b| b[2])),
         ];
         if points > 1 {
             let step = (n - 1) as f32 / (points - 1) as f32;
@@ -1337,7 +1349,7 @@ impl App {
             }
         }
         let ly = y + gh + 7.0;
-        for (i, dx, dy) in [(4, 0.0, 0.0), (1, 48.0, 0.0), (0, 96.0, 0.0), (2, 0.0, 10.0), (3, 48.0, 10.0)] {
+        for (i, dx, dy) in [(4, 0.0, 0.0), (1, 48.0, 0.0), (0, 96.0, 0.0), (2, 0.0, 10.0), (3, 48.0, 10.0), (5, 96.0, 10.0)] {
             let (name, c, ..) = lines[i];
             let lx = x + 6.0 + dx;
             cv.dot(lx, ly + dy + 2.8, 2.1, c);
@@ -1600,15 +1612,15 @@ mod tests {
         app.sim.bugs.clear();
         app.sim.cysts = 0.0;
         assert!(app.sim.silent());
-        app.pearls = 27.0;
+        app.pearls = 35.0;
         let before = app.sim.totals();
         click(&mut app, &mut cv, 640.0 - PANEL_W - 30.0, 16.0);
         assert!(app.shop && app.living);
         let (x, y) = ((468.0 - SHOP_W) / 2.0, 10.0);
-        for (dx, dy) in [(60.0, 60.0), (210.0, 60.0), (60.0, 105.0)] {
+        for (dx, dy) in [(60.0, 60.0), (210.0, 60.0), (60.0, 105.0), (210.0, 105.0)] {
             click(&mut app, &mut cv, x + dx, y + dy);
         }
-        assert_eq!((app.sim.krill.len(), app.sim.bugs.len(), app.pearls), (5, 6, 1.0));
+        assert_eq!((app.sim.krill.len(), app.sim.bugs.len(), app.pearls), (5, 9, 1.0));
         assert!(app.sim.krill.iter().all(|k| k.placed) && app.sim.bugs.iter().all(|b| b.placed) && app.changed);
         for (a, b) in before.iter().zip(app.sim.totals()) {
             assert!((a - b).abs() < 1e-9);

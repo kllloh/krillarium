@@ -185,6 +185,8 @@ pub fn card(sim: &Sim, scene: &Scene, s: Subject) -> Option<Card> {
         Subject::Bug(id) => {
             let b = sim.bugs.iter().find(|b| b.lifespan == id)?;
             let beetle = b.kind == BugKind::Beetle;
+            let worm = b.kind == BugKind::Worm;
+            let kin = b.kind.kind();
             let body = Body {
                 health: b.health,
                 fed: ramp(b.mass, 0.03, 0.18),
@@ -194,30 +196,32 @@ pub fn card(sim: &Sim, scene: &Scene, s: Subject) -> Option<Card> {
                 rest: b.rest,
                 ripe: b.mass / BUG_LAYS,
                 asleep: b.sleep > 0.5,
-                hours: sim.hours_of(!beetle, id),
+                hours: sim.hours_of(b.kind == BugKind::Firefly, id),
                 now: sim.day.fract() * 24.0,
             };
-            let [cold, hot, wet, winter] = sim.bug_harm(&b.genes);
+            let [cold, hot, wet, dry] = sim.bug_harm(b.kind, &b.genes);
             let trouble = match () {
                 _ if cold > 0.05 => Some("Too cold. Raise the heater."),
                 _ if hot > 0.05 => Some("Too hot. Lower the heater."),
                 _ if wet > 0.05 => Some("The soil is flooding. Ease off the mist."),
-                _ if winter > 0.05 => Some("Winter is hard. Eggs will wait for spring."),
-                _ if body.fed < 0.28 && b.age > 2.0 => Some(if beetle { "Hungry. It needs fallen litter." } else { "Hungry. It needs more ferns." }),
+                _ if dry > 0.05 => Some("The soil is too dry. Add mist."),
+                _ if body.fed < 0.28 && b.age > 2.0 => Some(if beetle || worm { "Hungry. It needs fallen litter." } else { "Hungry. It needs more ferns." }),
                 _ if b.health < 0.6 => Some("Poorly, but on the mend."),
                 _ => None,
             };
             let calm = match () {
+                _ if worm && body.asleep => "Asleep in its burrow until morning.",
                 _ if body.asleep => if beetle { "Asleep by a fern until morning." } else { "Asleep on a fern until dusk." },
                 _ if b.sleep < -0.1 => "Startled awake!",
                 _ if b.sleep > 0.02 => "Yawning, and off to bed.",
                 _ if body.old() => "Slowing down after a long life.",
+                _ if worm => "Tunnelling, and turning litter into good soil.",
                 _ if !beetle && scene.darkness() > 0.5 => "Glowing to find company.",
                 _ if beetle => "Clearing up fallen litter.",
                 _ => "Sipping from the ferns.",
             };
-            let kind = if beetle { "Beetle" } else { "Firefly" };
-            Card { title: name(id), kind, sub: format!("{kind}, {}", body.stage("young")), rows: [body.rows(), heritage(if beetle { Kind::Beetle } else { Kind::Firefly }, &b.genes)].concat(), line: trouble.unwrap_or(calm), happy: trouble.is_none() }
+            let kind = ["Beetle", "Firefly", "Worm"][b.kind as usize];
+            Card { title: name(id), kind, sub: format!("{kind}, {}", body.stage("young")), rows: [body.rows(), heritage(kin, &b.genes)].concat(), line: trouble.unwrap_or(calm), happy: trouble.is_none() }
         }
         Subject::Fern(_) | Subject::Weed(_) | Subject::Moss(_) => {
             let (kind, title, sub, name) = match s {
@@ -238,7 +242,7 @@ pub fn card(sim: &Sim, scene: &Scene, s: Subject) -> Option<Card> {
                 row("Growth", format!("{:+.0}%", net * 100.0), net / 0.25, net > 0.0 || night),
             ];
             let genes = &sim.plant_genes[kind as usize];
-            let rows = [rows, heritage(Kind::ALL[3 + kind as usize], genes)].concat();
+            let rows = [rows, heritage([Kind::Weed, Kind::Moss, Kind::Fern][kind as usize], genes)].concat();
             let trouble = match () {
                 _ if g.water < 0.6 && sim.moisture() < 0.5 => Some("Drying out. Add mist."),
                 _ if g.water < 0.6 => Some("Its roots are drowning. Ease off the mist."),
@@ -252,7 +256,6 @@ pub fn card(sim: &Sim, scene: &Scene, s: Subject) -> Option<Card> {
             };
             let calm = match () {
                 _ if night => "Resting until the lamp comes on.",
-                _ if sim.seasons()[2] > 0.5 && kind == Plant::Fern => "Dropping its leaves for autumn.",
                 _ if net > 0.02 => "Growing, and giving off oxygen.",
                 _ => "Holding steady.",
             };
@@ -286,7 +289,7 @@ pub fn card(sim: &Sim, scene: &Scene, s: Subject) -> Option<Card> {
                 share("Moss", (sim.moss / 20.0).min(1.0), 0.2),
                 share("Damp", sim.moisture(), 0.3),
             ],
-            line: if sim.seasons()[1] > 0.5 { "One of the last blooms of the year." } else { "In bloom while the mild days last." },
+            line: if sim.moisture() < 0.3 { "Drooping. The soil is too dry." } else { "It opens wherever the moss grows thick." },
             happy: true,
         },
     })

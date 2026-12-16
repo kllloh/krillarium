@@ -43,16 +43,17 @@ impl Item {
 /// Upgrades, in the order that `Sim::gear` keeps them.
 pub const GEAR: [(&str, f64, &str); 4] = [
     ("Power pump", 40.0, "Moves 60% more oxygen into the pond."),
-    ("Thermostat", 60.0, "Halves the swing of the seasons."),
+    ("Thermostat", 60.0, "Keeps the night as warm as the day."),
     ("Soft lamp", 50.0, "Strong light no longer scorches plants."),
     ("Compost", 45.0, "Litter feeds the plants 50% faster."),
 ];
 
 /// Animals for sale: kind, how many come, price and what they are like.
-pub const STOCK: [(Kind, usize, &str, f64, &str); 3] = [
+pub const STOCK: [(Kind, usize, &str, f64, &str); 4] = [
     (Kind::Krill, 5, "5 krill", 10.0, "Wild krill to restock the pond."),
     (Kind::Beetle, 3, "3 beetles", 8.0, "They tidy up fallen litter."),
     (Kind::Firefly, 3, "3 fireflies", 8.0, "They need ferns, and glow at night."),
+    (Kind::Worm, 3, "3 worms", 8.0, "They loosen and feed the soil."),
 ];
 
 /// One decoration standing in the globe.

@@ -15,6 +15,7 @@ Carbon, oxygen, nutrients and water are never created or destroyed. They only mo
 - Waste rots into nutrients, and rotting uses oxygen.
 - Warm water holds less oxygen and makes everything hungrier.
 - Beetles eat fallen litter. Fireflies sip from the ferns and glow after dark.
+- Worms turn litter into nutrients and loosen the soil, so land plants grow up to 15% faster. They need it damp.
 
 ### Pearls and the shop
 
@@ -25,13 +26,13 @@ A healthy tank earns pearls: 8 a day while thriving, 4 while stable and 2 while 
 | Shells | 8 | Power pump: 60% more oxygen | 40 |
 | Starfish | 12 | Compost: litter rots 50% faster | 45 |
 | Rocks | 18 | Soft lamp: no more scorching | 50 |
-| Driftwood | 30 | Thermostat: half the seasonal swing | 60 |
+| Driftwood | 30 | Thermostat: nights as warm as days | 60 |
 | Treasure chest | 50 | | |
 | Castle | 90 | | |
 
 Choose a decoration, then click a spot for it, on land or under water. It snaps to the nearest place with room. Click it again later to move it or remove it for a full refund. Krill swim round the solid ones. Decorations do not change the ecosystem; upgrades do.
 
-The **Animals** page restocks the globe: 5 krill for 10 pearls, or 3 beetles or 3 fireflies for 8. The same weight of dead matter goes out as they come in, so the totals still hold. If the pond falls silent, buying krill can start it again.
+The **Animals** page restocks the globe: 5 krill for 10 pearls, or 3 beetles, 3 fireflies or 3 worms for 8. The same weight of dead matter goes out as they come in, so the totals still hold. If the pond falls silent, buying krill can start it again.
 
 ### Evolution
 
@@ -41,7 +42,7 @@ Every animal inherits three traits from its parents, with small random changes. 
 | --- | --- | --- |
 | Likes | Everyone | Favourite temperature, up to 7C either side of the wild kind's |
 | Gills | Krill | Breathes thinner water |
-| Hardy | Insects | Stands winter and flood better |
+| Hardy | Insects, worms | Stands flood better, and cold (insects) or drought (worms) |
 | Thrift | Animals, waterweed | Gets by on less food |
 | Shade | Plants | Grows in dim light |
 | Dry | Moss, ferns | Needs less water |
@@ -64,25 +65,22 @@ Plants follow the ground: flooded ferns go and new ones root on dry earth, and w
 
 ### Day and night
 
-Krill and beetles are up by day and sleep at night. Krill sink towards the bottom and close their eyes; beetles tuck in by a fern. Fireflies sleep on the fronds by day and fly after dark. Each animal keeps slightly different hours, set by the lamp's day length, and its card says when it next sleeps or wakes. Tapping the glass wakes whoever is near. At 8x the nights pass too quickly to sleep, so everyone stays up. Sleep is for show: it does not change how much an animal eats.
+Krill and beetles are up by day and sleep at night. Krill sink towards the bottom and close their eyes; beetles tuck in by a fern. Worms sleep in their burrows. Fireflies sleep on the fronds by day and fly after dark. Each animal keeps slightly different hours, set by the lamp's day length, and its card says when it next sleeps or wakes. Tapping the glass wakes whoever is near. At 8x the nights pass too quickly to sleep, so everyone stays up. Sleep is for show: it does not change how much an animal eats.
 
 ### Seasons
 
-A year lasts 48 days, 12 for each season. The room warms and cools, so a heater setting that was right last month may not be right now.
+A year lasts 48 days, 12 for each season, and it all happens outside the glass. Blossom, sunshine, falling leaves and snow pass through the room, snow settles on the lid, and the music changes. The globe is sealed, so nothing inside goes by the season.
 
-| Season | What changes |
-| --- | --- |
-| Spring | Land plants grow faster, flowers open and insect eggs hatch. |
-| Summer | Hottest. Warm water holds less oxygen. |
-| Autumn | Ferns turn and drop their leaves, which rot into nutrients. |
-| Winter | Coldest. Growth slows, snow settles and most insects die, leaving eggs for spring. |
+### Worms
+
+Worms live in the bank. Some come up to the surface and go under again to feed, to sleep, or when the soil is dry. Others tunnel right against the glass: turn the globe round to the soil side to watch them.
 
 ## Controls
 
 | Control | What it does |
 | --- | --- |
 | Light, Day length | Drive all growth. Very strong light scorches moss. |
-| Heater | Corrects for the season. Krill like 16 to 26C. |
+| Heater | Sets the warmth inside. Wild krill like 16 to 26C. |
 | Air pump | Mixes oxygen into the pond. |
 | Mist | Moves pond water onto the soil. |
 | Minerals | Releases nutrients from stone. |
@@ -90,9 +88,9 @@ A year lasts 48 days, 12 for each season. The room warms and cools, so a heater 
 | Prune | Cuts plants back and frees their nutrients. |
 | Hatch | Wakes dormant krill eggs. This is your second chance after a crash. |
 
-Click any krill, insect, fern, waterweed, flower, mushroom or patch of moss to open its card: health, food, size, age and what it needs. Every animal has a Roman name that it keeps for life. The card follows it until you close it or it dies. Plants of one kind share their health and growth, and differ in size.
+Click any krill, insect, worm, fern, waterweed, flower, mushroom or patch of moss to open its card: health, food, size, age and what it needs. Every animal has a Roman name that it keeps for life. The card follows it until you close it or it dies. Plants of one kind share their health and growth, and differ in size.
 
-Tap bare glass or open water to startle whatever is near. Hover over any control for a hint. The graph shows krill, algae, plants, beetles and fireflies, each on its own scale.
+Tap bare glass or open water to startle whatever is near. Hover over any control for a hint. The graph shows krill, algae, plants, beetles, fireflies and worms, each on its own scale.
 
 | Input | What it does |
 | --- | --- |
@@ -133,7 +131,7 @@ cp target/wasm32-unknown-unknown/release/krillarium.wasm docs/
 
 Everything is 3D, built from code when the game starts: there are no image or model files. The picture is drawn at your screen's full resolution with smoothed edges, soft cartoon shading, real shadows and inked outlines. Water is tinted by how much of it you are looking through.
 
-Particles follow the ecosystem: bubbles from the air pump and darting krill, splashes, mist, algae, spores, dust in the lamplight, petals, falling leaves, snow and firefly sparks. Tapping, hatching, skimming and pruning each have their own burst.
+Particles follow the ecosystem: bubbles from the air pump and darting krill, splashes, mist, algae, spores, dust in the lamplight, petals, fern tips and firefly sparks, with the season's weather in the room outside. Tapping, hatching, skimming and pruning each have their own burst.
 
 If a computer cannot keep up, the game lowers the resolution of the picture, but not of the panel, until it can.
 

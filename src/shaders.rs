@@ -18,7 +18,7 @@ uniform vec4 u_view;    // direction to viewer, size of one pixel
 uniform vec4 u_right;   // screen right, aspect
 uniform vec4 u_up;      // screen up, 0
 uniform vec4 u_water;   // level, bloom, rot, wilt
-uniform vec4 u_season;  // spring, summer, autumn, winter
+uniform vec4 u_season;  // spring, summer, autumn, winter: for the room only
 uniform vec4 u_grow;    // fern, weed, moss, flowers
 uniform vec4 u_grow2;   // weeds shown, mushrooms shown, warmth of weed and of land plants
 uniform vec4 u_cam;     // clip = (plane - xy) * zw
@@ -114,7 +114,7 @@ vec3 lit(vec3 base, vec3 n, vec3 p, float gloss) {
 vec4 snow_on(vec3 c, vec3 n, vec3 p) {
     if (u_season.w < 0.08 || n.y < 0.45) return vec4(c, 0.0);
     float f = noise(p.xz * 9.0 + 5.0) * 0.6 + noise(p.xz * 31.0) * 0.22;
-    float s = smoothstep(0.0, 0.07, u_season.w * 0.66 - 0.06 - f) * smoothstep(0.45, 0.7, n.y) * step(u_water.x + 0.012, p.y);
+    float s = smoothstep(0.0, 0.07, u_season.w * 0.66 - 0.06 - f) * smoothstep(0.45, 0.7, n.y);
     return vec4(mix(c, mix(vec3(0.70, 0.76, 0.86), vec3(0.79, 0.81, 0.86), noise(p.xz * 14.0)), s), s);
 }
 "#;
@@ -130,7 +130,7 @@ float grown;
 vec3 place() {
     float kind = in_params.x, rank = in_params.y, t = u_gnd.w;
     grown = 1.0;
-    if (kind > 5.5) grown = smoothstep(rank, rank + 0.12, u_season.z);
+    if (kind > 5.5) grown = smoothstep(rank, rank + 0.12, u_grow2.y * 0.55); // fallen leaves are the litter
     else if (kind > 4.5) grown = smoothstep(rank - 0.08, rank, u_grow2.y);
     else if (kind > 3.5) grown = smoothstep(rank, rank + 0.06, u_grow.w);
     else if (kind > 2.5) grown = smoothstep(rank, rank + 0.10, u_grow.z);
@@ -174,9 +174,6 @@ void main() {
     bool leafy = v_c.a < 0.5;
     if (leafy && dot(n, u_view.xyz) < 0.0) n = -n;
     if (kind > 0.5 && kind < 1.5) {
-        float turned = smoothstep(rank * 0.75, rank * 0.75 + 0.25, u_season.z);
-        vec3 warm = mix(vec3(0.98, 0.66, 0.22), vec3(0.88, 0.33, 0.27), fract(rank * 7.3));
-        base = mix(base, warm * (0.55 + base.g * 0.7), turned);
         base = mix(base, vec3(0.62, 0.48, 0.30) * (0.6 + base.g * 0.6), u_water.w);
     }
     if (kind > 0.5 && kind < 3.5) base = strain(base, kind > 1.5 && kind < 2.5 ? u_grow2.z : u_grow2.w);
@@ -187,8 +184,10 @@ void main() {
         n = normalize(mix(n, vec3(0.0, 1.0, 0.0), 0.35));
     }
     vec3 raw = base;
-    if (v_c.a < 1.5) { vec4 s = snow_on(base, n, v_p); base = mix(base, s.rgb, s.a * (leafy ? 0.75 : 1.0)); }
-    vec3 c = lit(base, n, v_p, leafy ? 0.06 : (v_c.a > 1.5 ? 0.55 : 0.10));
+    // Snow settles on the lid and stand, never inside.
+    float snowed = 0.0;
+    if (u_extra.z > 0.5) { vec4 s = snow_on(base, n, v_p); base = mix(base, s.rgb, s.a); snowed = s.a; }
+    vec3 c = lit(base, n, v_p, leafy ? 0.06 : (v_c.a > 1.5 ? 0.55 * (1.0 - snowed) : 0.10));
     if (leafy) c += raw * u_lamp.rgb * u_light.w * 0.12;
     if (v_c.a > 3.5) c = mix(c, vec3(1.0, 0.80, 0.38), 1.0 - u_lamp.w);
     else if (v_c.a > 2.5) c = mix(vec3(0.16, 0.24, 0.32), vec3(1.0, 0.95, 0.78), u_lamp.w);
@@ -270,12 +269,10 @@ void main() {
         c = mix(c, soil, e);
         float m = u_grow.z * 1.05 - v_c.g - (grain - 0.5) * 0.10;
         vec3 moss = mix(vec3(0.20, 0.50, 0.33), vec3(0.45, 0.72, 0.36), smoothstep(0.3, 0.75, soft * 0.6 + grain * 0.4));
-        moss = mix(moss, vec3(0.78, 0.62, 0.28), smoothstep(0.4, 0.9, u_season.z) * smoothstep(0.4, 0.7, noise(p.xz * 10.0)) * 0.8);
         moss = strain(moss, u_grow2.w);
         moss = mix(moss, vec3(0.62, 0.54, 0.32), u_water.w);
         c = mix(c, c * 0.62, smoothstep(-0.05, 0.0, m) * e);
         c = mix(c, moss, smoothstep(0.0, 0.02, m) * e);
-        c = snow_on(c, n, p).rgb;
     }
     c = lit(c, n, p, gloss);
     gl_FragColor = vec4(through_water(c, p, 1.0), 1.0);
@@ -311,6 +308,15 @@ void main() {
         o.x += sin(ph * 11.0 + in_params.w * 6.283) * in_params.z * 0.16;
         // Settle down between the feet.
         o.y -= 0.085 * sleep * (1.0 - in_params.z);
+    } else if (i_tint.y > 3.2) {
+        // A worm: long bends, and a bulge that runs from head to tail. One
+        // against the glass bends up and down, so that it stays against it.
+        float bend = sin(ph * 1.5 - s * 6.5) * 0.11 * (0.25 + 0.75 * s) + 0.10 * sleep * sin(s * 9.0);
+        float ripple = sin(ph * 3.4 - s * 10.0) * (1.0 - sleep);
+        o.yz *= 1.0 + 0.16 * ripple;
+        o.x += ripple * 0.030;
+        o.y += mix(max(ripple, 0.0) * 0.030, bend, i_tint.z);
+        o.z += mix(bend, 0.0, i_tint.z);
     } else {
         o.y += sin(u_gnd.w * 46.0 + ph) * abs(o.z) * in_params.z * 0.9 * (1.0 - sleep);
         // Wings fold along the back.
@@ -343,10 +349,10 @@ void main() {
     bool eye = fract(v_c.a) > 0.1;
     if (eye && v_e > 1.02 - 0.80 * v_k.w) {
         // Eyelids come down, with a dark line where they meet.
-        vec3 lid = v_k.y < 0.5 ? vec3(0.98, 0.42, 0.34) : v_k.y < 1.5 ? vec3(0.17, 0.45, 0.50) : vec3(0.85, 0.40, 0.33);
+        vec3 lid = v_k.y < 0.5 ? vec3(0.98, 0.42, 0.34) : v_k.y < 1.5 ? vec3(0.17, 0.45, 0.50) : v_k.y < 3.2 ? vec3(0.85, 0.40, 0.33) : vec3(0.86, 0.52, 0.50);
         base = mix(lid, INK, smoothstep(0.13, 0.07, v_e - (1.02 - 0.80 * v_k.w)));
     } else if (eye && v_k.w > 0.9) base = vec3(0.90, 0.36, 0.32) * (v_k.y > 0.5 && v_k.y < 1.5 ? vec3(0.2, 1.1, 1.4) : vec3(1.0));
-    if (!eye) base = strain(base, v_k.y > 1.5 ? (v_k.y - 2.5) * 2.0 : v_k.z);
+    if (!eye) base = strain(base, v_k.y > 3.2 ? (v_k.y - 4.0) * 2.0 : v_k.y > 1.5 ? (v_k.y - 2.5) * 2.0 : v_k.z);
     base = mix(base, vec3(0.86, 0.80, 0.74), v_k.x * 0.7);
     vec3 c = lit(base, n, v_p, v_c.a > 0.5 ? 0.7 : 0.35);
     if (v_k.y < 0.5) {
@@ -445,7 +451,6 @@ void main() {
     if (u_extra.x < 0.5) {
         // Air inside the globe, bright under the lamp.
         vec3 air = mix(vec3(0.07, 0.13, 0.26), vec3(0.42, 0.76, 0.76), day);
-        air = mix(air, air * vec3(1.14, 0.98, 0.86), u_season.z * day);
         air *= 0.72 + 0.40 * smoothstep(1.1, 0.0, length(q - vec2(0.0, 0.55)));
         gl_FragColor = vec4(air, 0.86 * inside);
         return;
@@ -463,14 +468,6 @@ void main() {
     float s2 = min(arc(q, 2.46, 0.16, 0.765) - 0.013, arc(q, -0.62, 0.26, 0.925) - 0.011);
     a = max(a, 0.62 * smoothstep(px, -px, s) * (0.45 + 0.55 * day));
     a = max(a, 0.34 * smoothstep(px, -px, s2) * (0.45 + 0.55 * day));
-    // Frost creeps in from the rim in feathery fingers.
-    if (u_season.w > 0.2 && r > 0.45) {
-    float ang = atan(q.y, q.x);
-    float fern = noise(vec2(ang * 9.0, r * 3.0)) * 0.55 + noise(vec2(ang * 34.0 + r * 12.0, r * 9.0)) * 0.30 + noise(q * 70.0) * 0.15;
-    float reach = u_season.w * 0.30 * (0.35 + 0.65 * noise(vec2(ang * 2.2 + 4.0, 2.0)));
-    float f = smoothstep(0.0, 0.05, r - (1.0 - reach * fern * 1.6)) * smoothstep(0.2, 0.5, u_season.w);
-    a = max(a, f * (0.55 + 0.35 * fern));
-    }
     // A pale bevel, then the drawn outline.
     float line = max(0.0036, px);
     a = max(a, 0.75 * smoothstep(1.0 - line * 2.6, 1.0 - line * 2.0, r));

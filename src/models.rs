@@ -684,6 +684,43 @@ pub fn firefly() -> Mesh {
     m
 }
 
+/// An earthworm, one unit long, crawling towards +x. Params: how far along.
+pub fn worm() -> Mesh {
+    let mut m = Mesh::default();
+    let part = |finish: f32| Part { finish, ..BODY };
+    let (pink, rose, pale) = (rgb(0xe08a82), rgb(0xb9585f), rgb(0xf6bfa8));
+    let girth = |s: f32| {
+        let ends = (s / 0.10).min(1.0).powf(0.6) * ((1.0 - s) / 0.16).clamp(0.0, 1.0).powf(0.6);
+        let saddle = 0.014 * (1.0 - ((s - 0.31) / 0.075).powi(2)).max(0.0).sqrt();
+        (0.074 - 0.016 * s + saddle) * ends * (1.0 - 0.06 * (0.5 - 0.5 * (s * 26.0 * TAU).cos()))
+    };
+    m.surface(
+        14,
+        64,
+        part(PLAIN),
+        |u, v| {
+            let c = vec3(0.5 - v, 0.055, 0.0);
+            let (s, k) = (u * TAU).sin_cos();
+            (c + vec3(0.0, s, k) * girth(v), c)
+        },
+        |_, v, n| {
+            // The pale saddle, and fine rings.
+            let c = if (0.235..0.385).contains(&v) { pale } else if (v * 26.0).fract() < 0.26 { rose } else { pink };
+            if n.y < -0.4 { c.lerp(pale, 0.5) } else { c }
+        },
+    );
+    for v in &mut m.v {
+        v.params = [(0.5 - v.pos[0]).clamp(0.0, 1.0), 0.0, 0.0, 0.0];
+    }
+    for z in [-1.0, 1.0f32] {
+        let first = m.v.len();
+        m.ball(vec3(0.425, 0.112, z * 0.040), Vec3::splat(0.032), 10, part(PLAIN + EYE), rgb(0xfffaf2));
+        m.ball(vec3(0.444, 0.120, z * 0.050), Vec3::splat(0.020), 8, part(SMOOTH + EYE), rgb(0x182238));
+        m.lids(first, 0.112, 0.032);
+    }
+    m
+}
+
 /// Corners of a square, for particles and full-screen shapes.
 pub const SQUARE: [Vec2; 4] = [Vec2::new(-1.0, -1.0), Vec2::new(1.0, -1.0), Vec2::new(1.0, 1.0), Vec2::new(-1.0, 1.0)];
 pub const SQUARE_INDEX: [u16; 6] = [0, 1, 2, 0, 2, 3];

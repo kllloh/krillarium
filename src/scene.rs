@@ -210,7 +210,8 @@ impl Scene {
             Subject::Bug(id) => {
                 let b = sim.bugs.iter().find(|b| b.lifespan == id && b.placed)?;
                 let p = to_globe(b.pos);
-                (p, p, 0.034)
+                let d = if b.kind == BugKind::Worm { facing(id) * worm_size(b) * 0.4 } else { Vec3::ZERO };
+                (p - d, p + d, if b.kind == BugKind::Worm { 0.020 } else { 0.034 })
             }
             Subject::Fern(i) => {
                 let p = root(l.ferns[i].0) + Vec3::Y * 0.11 * grown;
@@ -288,7 +289,9 @@ impl Scene {
             (1..20).map(|i| p + self.eye.view * (0.03 + i as f32 * 0.03)).take_while(|q| q.length() < 1.0).any(|q| self.floor(q) > q.y + 0.01)
         };
         let l = &self.land;
-        let animals = sim.krill.iter().map(|k| Subject::Krill(k.lifespan)).chain(sim.bugs.iter().map(|b| Subject::Bug(b.lifespan))).filter(|_| alive);
+        // Worms under the bank cannot be seen, so they cannot be picked.
+        let in_sight = |b: &Bug| at_glass(to_globe(b.pos)) || b.pos[2] > l.h(b.pos[0], b.pos[1]) - 0.016 * RZ;
+        let animals = sim.krill.iter().map(|k| Subject::Krill(k.lifespan)).chain(sim.bugs.iter().filter(|b| b.kind != BugKind::Worm || in_sight(b)).map(|b| Subject::Bug(b.lifespan))).filter(|_| alive);
         let small = (0..l.shrooms.len()).map(Subject::Shroom).chain((0..l.flowers.len()).map(Subject::Flower));
         let plants = (0..l.ferns.len()).map(Subject::Fern).chain((0..l.weeds.len()).map(Subject::Weed));
         // Small things get a little extra room for fingers.
@@ -502,14 +505,13 @@ impl Scene {
         self.glow += (target - self.glow) * (dt * 1.8).min(1.0);
 
         // Plants swell and shrink gently, whatever the ecosystem does.
-        let [spring, summer, _, _] = sim.seasons().map(|s| s as f32);
         let weed = (sim.weed as f32 / 20.0).min(1.6);
         let want = [
             (sim.fern as f32 / 9.0).min(1.7).sqrt(),
             weed.sqrt().min(1.2),
             (weed * 1.6).min(1.08),
             (sim.moss as f32 / 20.0).min(1.0),
-            spring * 0.62 + summer * 0.22,
+            (sim.moss as f32 / 20.0).min(1.0) * smooth(0.15, 0.35, sim.moisture() as f32) * 0.58,
             (sim.litter as f32 / 4.5).min(1.1),
         ];
         let ease = if self.time <= dt * 1.5 { 1.0 } else { (dt * 1.2).min(1.0) };
@@ -527,11 +529,12 @@ impl Scene {
             k.sleep = if k.placed { k.sleep + (goal - k.sleep).clamp(-dt * 0.7, dt * 0.5) } else { goal };
             self.swim(k, level, gasping, dt, &mut rng);
         }
+        let parched = sim.moisture() < 0.3;
         // Cold makes insects sluggish.
         let vigour = ((sim.temp as f32 - 6.0) / 14.0).clamp(0.15, 1.2);
         let beds: Vec<bool> = sim.bugs.iter().map(|b| naps && sim.bedtime(b.kind == BugKind::Firefly, b.lifespan)).collect();
         for (b, bed) in sim.bugs.iter_mut().zip(beds) {
-            self.roam(b, level, vigour, bed, dt, &mut rng);
+            self.roam(b, level, vigour, bed, parched, dt, &mut rng);
         }
         self.rng = rng;
         self.turn_heads(sim, dt);
@@ -652,8 +655,12 @@ impl Scene {
         k.pos[2] = k.pos[2].min(level - 0.5);
     }
 
-    fn roam(&self, b: &mut Bug, level: f32, vigour: f32, bedtime: bool, dt: f32, rng: &mut Rng) {
+    fn roam(&self, b: &mut Bug, level: f32, vigour: f32, bedtime: bool, parched: bool, dt: f32, rng: &mut Rng) {
         let flies = b.kind == BugKind::Firefly;
+        let worm = b.kind == BugKind::Worm;
+        if worm && (b.lifespan * 3.7).fract() < 0.45 && self.burrow(b, vigour, bedtime, dt, rng) {
+            return;
+        }
         let free = |p: [f32; 3]| {
             let g = self.land.h(p[0], p[1]);
             if flies {
@@ -679,7 +686,7 @@ impl Scene {
         let a = (noise(own * 7.0, b.phase * if flies { 0.35 } else { 0.22 }) * 3.0 + own) * TAU;
         // Beetles walk a little, then stop to chew.
         let sleep = b.sleep.max(0.0);
-        let pace = vigour * if flies { 14.0 } else if noise(own, b.phase * 0.4) > 0.45 { 5.0 } else { 0.0 };
+        let pace = vigour * if flies { 14.0 } else if worm { 3.4 } else if noise(own, b.phase * 0.4) > 0.45 { 5.0 } else { 0.0 };
         b.phase += dt * vigour * (1.0 - sleep);
         let mut want = [a.cos() * pace, a.sin() * pace, 0.0];
         if flies {
@@ -693,7 +700,10 @@ impl Scene {
         }
         let mut goal = 0.0;
         let mut drowse = 0.5;
-        if bedtime && b.sleep >= 0.0 {
+        if bedtime && b.sleep >= 0.0 && worm {
+            goal = 1.0;
+            want = [0.0; 3];
+        } else if bedtime && b.sleep >= 0.0 {
             // Off to bed: beetles under the nearest fern, fireflies up on one.
             goal = 1.0;
             let spot = self.perch(b, flies);
@@ -747,10 +757,74 @@ impl Scene {
         }
         if !flies {
             let g = self.land.h(b.pos[0], b.pos[1]).max(level - 2.0);
-            b.pos[2] += (g - b.pos[2]) * (dt * 8.0).min(1.0);
+            // Worms go under to sleep, to keep damp, and now and then to feed.
+            let under = worm && (sleep > 0.3 || parched || noise(own, self.time * 0.05) > 0.62);
+            let g = if under { g - 0.036 * RZ } else { g };
+            b.pos[2] += (g - b.pos[2]) * (dt * if worm { 1.4 } else { 8.0 }).min(1.0);
         } else if b.pos[2] < level + 4.0 {
             b.pos[2] += dt * 20.0; // the pond has risen beneath it
         }
+    }
+
+    /// A worm in the soil against the glass. False if it has to live elsewhere.
+    fn burrow(&self, b: &mut Bug, vigour: f32, bedtime: bool, dt: f32, rng: &mut Rng) -> bool {
+        const PANE: f32 = 0.984;
+        let spot = |a: f32, y: f32| {
+            let r = (PANE * PANE - y * y).max(0.0).sqrt();
+            vec3(a.cos() * r, y, a.sin() * r)
+        };
+        let top = |p: Vec3| self.land.base(vec2(p.x, p.z));
+        let soil = |p: Vec3| self.land.field(vec2(p.x, p.z)) < 0.42 && p.y < top(p) - 0.045 && p.y > -0.68;
+        let keep = |b: &mut Bug, p: Vec3| b.pos = [p.x * R + C, p.z * R + C, p.y * RZ + CZ];
+        let here = to_globe(b.pos);
+        if !b.placed || !at_glass(here) {
+            if b.placed {
+                return false; // it settled for the surface
+            }
+            for _ in 0..60 {
+                let a = rng.f() * TAU;
+                let p = spot(a, top(vec3(a.cos(), 0.0, a.sin()) * 0.95) - rng.range(0.06, 0.28));
+                if soil(p) {
+                    keep(b, p);
+                    b.placed = true;
+                    return true;
+                }
+            }
+            return false;
+        }
+        let own = b.lifespan as f32;
+        let goal = (bedtime && b.sleep >= 0.0) as u8 as f32;
+        b.sleep += (goal - b.sleep).clamp(-dt * 0.7, dt * 0.5);
+        let awake = 1.0 - b.sleep.max(0.0);
+        // It tunnels for a while, then rests and eats.
+        let go = smooth(0.30, 0.45, noise(own * 3.0, self.time * 0.10)) * awake * vigour;
+        b.phase += dt * (0.4 + 2.0 * go);
+        let a = here.z.atan2(here.x);
+        let along = vec2(-a.sin(), a.cos());
+        let mut way = if vec2(b.vel[0], b.vel[1]).dot(along) >= 0.0 { 1.0 } else { -1.0 };
+        let climb = (noise(own * 5.0, self.time * 0.07) - 0.5) * 2.4;
+        let r = vec2(here.x, here.z).length().max(0.2);
+        let speed = 0.034;
+        let mut next = spot(a + way * go * speed * dt / r, here.y + climb * go * speed * dt);
+        if !soil(next) {
+            // Turn round at the sand, and keep between the roots and the stones.
+            let deep = top(here) - 0.15;
+            let level = spot(a, here.y + (deep - here.y).clamp(-1.0, 1.0) * (dt * 1.5).min(1.0));
+            if self.land.field(vec2(next.x, next.z)) >= 0.42 {
+                way = -way;
+            }
+            let sand = |p: Vec3, most: f32| self.land.field(vec2(p.x, p.z)) >= most;
+            if sand(here, 0.46) {
+                // Its home has been dug away or flooded, so it finds another.
+                b.placed = false;
+                return self.burrow(b, vigour, bedtime, dt, rng);
+            }
+            next = if sand(level, 0.44) { here } else { level };
+        }
+        keep(b, next);
+        // Which way it is heading, for the model to follow.
+        b.vel = [along.x * way * 4.0, along.y * way * 4.0, climb * 4.0];
+        true
     }
 
     /// Where an insect goes to sleep.
@@ -799,7 +873,6 @@ impl Scene {
     /// Let go of new particles.
     fn breathe(&mut self, sim: &mut Sim, dt: f32) {
         let level = Self::level_y(sim);
-        let [spring, summer, autumn, winter] = sim.seasons().map(|s| s as f32);
         let dark = self.darkness();
 
         // Bubbles in a wavering column from the air stone.
@@ -876,29 +949,19 @@ impl Scene {
             self.add(Mote { look: Look::Puff, v, size, grow: 0.12, life: 7.0, turn: a, spin, color, ..mote(Way::Drift, at) });
         }
 
-        // Petals in spring, leaves in autumn, snow in winter.
-        for (rate, kind) in [(spring * 2.2, 0), (autumn * 3.4 * self.grown[0].min(1.0), 1), (winter * 15.0, 2)] {
-            if self.rng.f() >= rate * dt {
+        // Ferns let go of a frond tip now and then, and flowers of a petal.
+        for (rate, kind) in [(0.5 * self.grown[4], 0), (0.5 * self.grown[0].min(1.0), 1)] {
+            if self.rng.f() >= rate * dt || self.land.ferns.is_empty() {
                 continue;
             }
             let (turn, spin) = (self.rng.f() * TAU, self.rng.range(-1.8, 1.8));
-            let n = (self.rng.f() * 3.0) as usize;
-            if kind == 2 {
-                let q = self.land.anywhere(&mut self.rng) * 0.80;
-                let at = vec3(q.x, self.rng.range(0.50, 0.80), q.y);
-                if at.length() < 0.90 {
-                    let size = self.rng.range(0.008, 0.019);
-                    self.add(Mote { look: Look::Flake, v: Vec3::Y * -0.11, size, life: 18.0, turn, spin: spin * 0.4, glow: 0.15, color: [0.95, 0.98, 1.0, 0.95], ..mote(Way::Flutter, at) });
-                }
-            } else if !self.land.ferns.is_empty() {
-                let (q, size) = self.land.ferns[(self.rng.f() * self.land.ferns.len() as f32) as usize % self.land.ferns.len()];
-                let up = if kind == 0 { self.rng.range(0.18, 0.42) } else { 0.16 * size * self.grown[0] };
-                let at = vec3(q.x + self.rng.range(-0.1, 0.1), self.land.base(q) + up, q.y + self.rng.range(-0.1, 0.1));
-                if at.length() < 0.9 {
-                    let color = tint([[0xffb3c4, 0xfff0ea, 0xff9d90], [0xf09a3a, 0xd9553f, 0xe8b84a]][kind][n], 1.0);
-                    let size = if kind == 0 { 0.013 } else { 0.021 };
-                    self.add(Mote { look: Look::Leaf, v: Vec3::Y * -0.09, size, life: 14.0, turn, spin, color, ..mote(Way::Flutter, at) });
-                }
+            let n = (self.rng.f() * 3.0) as usize % 3;
+            let (q, size) = self.land.ferns[(self.rng.f() * self.land.ferns.len() as f32) as usize % self.land.ferns.len()];
+            let at = vec3(q.x + self.rng.range(-0.1, 0.1), self.land.base(q) + 0.16 * size * self.grown[0], q.y + self.rng.range(-0.1, 0.1));
+            if at.length() < 0.9 {
+                let color = tint([[0xffb3c4, 0xfff0ea, 0xff9d90], [0x8fd25c, 0xb9d860, 0x63b45a]][kind][n], 1.0);
+                let size = if kind == 0 { 0.012 } else { 0.017 };
+                self.add(Mote { look: Look::Leaf, v: Vec3::Y * -0.09, size, life: 14.0, turn, spin, color, ..mote(Way::Flutter, at) });
             }
         }
         // Mushrooms puff out spores.
@@ -921,7 +984,7 @@ impl Scene {
             }
         }
         // Sunshine winks on the pond.
-        if self.rng.f() < dt * 4.0 * (1.0 - dark) * (0.5 + summer) {
+        if self.rng.f() < dt * 4.0 * (1.0 - dark) * 0.75 {
             let q = self.land.anywhere(&mut self.rng) * 0.9;
             if self.floor(vec3(q.x, 0.0, q.y)) < level - 0.03 {
                 let size = self.rng.range(0.018, 0.034);
@@ -1054,7 +1117,10 @@ impl Scene {
             let nap = b.sleep.max(0.0);
             let lids = self.lids(b.lifespan, nap);
             let grown = 0.7 + 0.3 * smooth(0.05, 0.22, b.mass as f32);
-            if b.kind == BugKind::Beetle {
+            if b.kind == BugKind::Worm {
+                let pane = at_glass(p);
+                f.worms.push(Creature { pos: [p.x, p.y, p.z, worm_size(b)], dir: [d.x, d.y * if pane { 1.0 } else { 0.5 }, d.z, b.phase], tint: [1.0 - smooth(0.2, 0.75, b.health as f32), 4.0 + 0.45 * hue(&b.genes), pane as u8 as f32, lids] });
+            } else if b.kind == BugKind::Beetle {
                 f.beetles.push(Creature { pos: [p.x, p.y - 0.002, p.z, 0.062 * grown], dir: [d.x, 0.0, d.z, b.phase], tint: [0.0, 1.0, hue(&b.genes), lids] });
             } else {
                 let on = lantern(b) * (0.15 + 0.85 * dark) * (1.0 - nap);
@@ -1143,7 +1209,6 @@ impl Scene {
         }
         // Condensation runs down the glass, and shows on the near side.
         let wet = ((sim.vapour as f32 / 10.0).min(1.0) * self.beads.len() as f32) as usize;
-        let frost = f.seasons[3];
         for d in &self.beads[..wet] {
             let y = 0.80 - d.fall * (0.78 - level);
             let a = d.around * TAU;
@@ -1153,7 +1218,7 @@ impl Scene {
                 continue;
             }
             let size = 0.0045 + 0.0075 * d.size * d.size;
-            let fade = smooth(0.0, 0.08, d.fall) * smooth(1.0, 0.92, d.fall) * (1.0 - frost * 0.7);
+            let fade = smooth(0.0, 0.08, d.fall) * smooth(1.0, 0.92, d.fall);
             f.sparks[3].push(Spark::new(Look::Bubble, p, size, [0.90, 1.0, 1.0, 0.85 * fade], 0.0, 1.0 + 0.5 * d.size, 0.0));
         }
         // Weather in the room behind the globe, and a little in front of it.
@@ -1164,6 +1229,10 @@ impl Scene {
                 let close = i % 17 == 5;
                 let y = 1.35 - (b * 7919.0 + t * fall * (0.7 + 0.7 * c)).rem_euclid(2.7);
                 let x = (a - 0.5) * 4.4 + (t * (0.4 + b * 0.5) + a * 40.0).sin() * sway;
+                // Passing in front of the glass, it would seem to be inside.
+                if close && x.hypot(y) < 1.08 {
+                    continue;
+                }
                 let p = self.eye.right * x + self.eye.up * y + self.eye.view * if close { 1.3 } else { -1.4 };
                 let turn = t * (c - 0.5) * 2.2 + a * TAU;
                 let n = i % 3;
@@ -1180,6 +1249,13 @@ impl Scene {
     }
 }
 
+/// Some worms tunnel right against the glass, where they can be watched.
+fn at_glass(p: Vec3) -> bool {
+    p.length() > 0.965
+}
+fn worm_size(b: &Bug) -> f32 {
+    0.085 + 0.065 * smooth(0.05, 0.30, b.mass as f32)
+}
 fn krill_size(k: &Krill) -> f32 {
     // Thrifty strains stay slighter.
     (0.048 + 0.085 * smooth(0.02, 0.34, k.mass as f32)) * (1.0 - 0.16 * k.genes.lean as f32)
@@ -1230,6 +1306,39 @@ mod tests {
             }
             assert!(seen > 0);
         }
+    }
+
+    #[test]
+    fn worms_keep_to_the_soil() {
+        let (mut pane, mut top, mut hidden) = (0, 0, 0);
+        for seed in 0..8 {
+            let mut sim = Sim::new(seed);
+            let mut sc = Scene::new(seed);
+            sim.stock(crate::genes::Kind::Worm, 6);
+            let mut far = std::collections::HashMap::new();
+            for i in 0..3600 {
+                sc.animate(&mut sim, 1.0 / 60.0, 1.0);
+                for b in sim.bugs.iter().filter(|b| b.kind == BugKind::Worm) {
+                    let p = to_globe(b.pos);
+                    let g = sc.land.base(vec2(p.x, p.z));
+                    if at_glass(p) {
+                        pane += 1;
+                        assert!(p.y < g && p.length() < 0.99 && sc.land.field(vec2(p.x, p.z)) < 0.47, "{p:?} {g}");
+                    } else {
+                        top += 1;
+                        hidden += (p.y < g - 0.02) as usize;
+                        assert!(p.y > g - 0.2);
+                    }
+                    let f = far.entry(b.lifespan.to_bits()).or_insert((p, 0.0f32));
+                    if i > 60 {
+                        f.1 = f.1.max(f.0.distance(p));
+                    }
+                }
+            }
+            assert!(far.values().filter(|f| f.1 > 0.05).count() * 3 > far.len() * 2, "{seed}: {far:?}");
+        }
+        println!("worms: {pane} at the glass, {top} in the bank, {hidden} of those under");
+        assert!(pane * 5 > top && top * 5 > pane && hidden * 10 > top && hidden * 10 < top * 9);
     }
 
     #[test]

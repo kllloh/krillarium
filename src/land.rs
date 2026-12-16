@@ -152,7 +152,7 @@ pub struct Land {
     pub ferns: Vec<(Vec2, f32)>,
     pub weeds: Vec<(Vec2, f32)>,
     pub shrooms: Vec<Vec2>,
-    /// Flowers: where, how tall, and how far into spring each one opens.
+    /// Flowers: where, how tall, and how thick the moss must be before each one opens.
     pub flowers: Vec<(Vec2, f32, f32)>,
     pub trinkets: Vec<Trinket>,
     pub shape: Shape,

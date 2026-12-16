@@ -20,7 +20,7 @@ pub const MAX_KRILL: usize = 130;
 /// Animals lay once they reach this size.
 pub const KRILL_LAYS: f64 = 0.42;
 pub const BUG_LAYS: f64 = 0.3;
-/// Beetles and fireflies are each capped at this many.
+/// Beetles, fireflies and worms are each capped at this many.
 pub const MAX_BUGS: usize = 26;
 /// Days in a year; each season is a quarter of it.
 pub const YEAR: f64 = 48.0;
@@ -117,6 +117,13 @@ pub enum BugKind {
     Beetle,
     /// Sips from ferns and moss, and glows after dark.
     Firefly,
+    /// Tunnels through the bank, turning litter into food for plants.
+    Worm,
+}
+impl BugKind {
+    pub fn kind(self) -> Kind {
+        [Kind::Beetle, Kind::Firefly, Kind::Worm][self as usize]
+    }
 }
 
 #[derive(Clone)]
@@ -143,7 +150,7 @@ impl Bug {
             kind,
             mass,
             age: 0.0,
-            lifespan: rng.range(14.0, 30.0) as f64,
+            lifespan: rng.range(14.0, 30.0) as f64 * if kind == BugKind::Worm { 1.8 } else { 1.0 },
             health: 1.0,
             rest: rng.range(2.0, 5.0) as f64,
             pos: [0.0; 3],
@@ -168,8 +175,8 @@ pub struct Sample {
     pub krill: f32,
     pub algae: f32,
     pub plants: f32,
-    /// Beetles and fireflies. Unknown in saves from before they were counted.
-    pub bugs: Option<[f32; 2]>,
+    /// Beetles, fireflies and worms. Unknown in saves from before they were counted.
+    pub bugs: Option<[f32; 3]>,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -212,14 +219,16 @@ pub struct Sim {
     pub bugs: Vec<Bug>,
     pub bug_eggs: f64,
     /// Average traits of each plant, by `Plant`, and of the resting eggs:
-    /// krill, beetles, fireflies.
+    /// krill, beetles, fireflies, worms.
     pub plant_genes: [Genes; 3],
-    pub egg_genes: [Genes; 3],
+    pub egg_genes: [Genes; 4],
     pub pond: f64,
     pub soil: f64,
     pub vapour: f64,
     pub temp: f64,
     pub light_now: f64,
+    /// How well worms have loosened the soil, 0 to 1. Worked out each step.
+    tilth: f64,
     /// Upgrades owned, in the order of `shop::GEAR`. Saved with the pearls.
     pub gear: [bool; 4],
     /// Where krill died since the scene last looked, for the sinking husks.
@@ -252,16 +261,16 @@ impl Sim {
                 Krill::new(m, a, g, &mut rng)
             })
             .collect();
-        let bugs = (0..11)
+        let bugs = (0..16)
             .map(|i| {
                 let g = Genes::default().varied(1.0, &mut rng);
-                Bug::new(if i < 6 { BugKind::Beetle } else { BugKind::Firefly }, 0.2, g, &mut rng)
+                Bug::new(if i < 6 { BugKind::Beetle } else if i < 11 { BugKind::Firefly } else { BugKind::Worm }, 0.2, g, &mut rng)
             })
             .collect();
         let mut s = Sim {
             day: 0.3,
             ctl: Controls::default(),
-            co2: 45.0,
+            co2: 44.0,
             o2_air: O2_AIR_REF,
             o2_water: 9.0,
             nutrients: 5.0,
@@ -283,6 +292,7 @@ impl Sim {
             vapour: 5.0,
             temp: 21.0,
             light_now: 0.0,
+            tilth: 0.0,
             gear: [false; 4],
             deaths: vec![],
             history: vec![],
@@ -331,7 +341,8 @@ impl Sim {
         if rise < bed { h < rise || h >= bed } else { h >= bed && h < rise }
     }
 
-    /// How strongly each season is felt: spring, summer, autumn, winter.
+    /// The season in the room outside: spring, summer, autumn, winter. The
+    /// globe is sealed, so nothing in here goes by it.
     /// They fade into one another and always add up to one.
     pub fn seasons(&self) -> [f64; 4] {
         [6.0, 18.0, 30.0, 42.0].map(|peak| ((self.day - peak) * std::f64::consts::TAU / YEAR).cos().max(0.0).powi(2))
@@ -341,12 +352,6 @@ impl Sim {
         let d = self.day % YEAR;
         (["Spring", "Summer", "Autumn", "Winter"][(d / 12.0) as usize % 4], (d % 12.0) as i32 + 1)
     }
-    /// How far the season pushes the room's temperature. A new tank is eased in.
-    pub fn drift(&self) -> f64 {
-        let swing = if self.gear[1] { 2.5 } else { 5.0 };
-        swing * (self.day / 12.0).min(1.0) * ((self.day - 6.0) * std::f64::consts::TAU / YEAR).sin()
-    }
-
     fn photosynthesis(&mut self, want: f64) -> f64 {
         let a = want.min(self.co2 * 0.5).min(self.nutrients * 0.5 / NUTRIENT_RATIO).max(0.0);
         self.co2 -= a;
@@ -374,26 +379,25 @@ impl Sim {
         let breath = ramp(self.oxygen(), 0.02, 0.3);
         let (thrift, dry) = if p == Plant::Weed { (g.lean, 0.0) } else { (0.0, g.lean) };
         let food = sat(self.nutrients, 1.6 * (1.0 - 0.6 * thrift)) * sat(self.co2, 9.0);
-        // Spring pushes growth on land, winter checks it, autumn drops leaves.
-        let [spring, _, autumn, winter] = self.seasons();
-        let flush = 1.0 + 0.25 * spring - 0.25 * winter;
+        // Worms let air and water down to the roots.
+        let loose = 1.0 + 0.15 * self.tilth;
         let scorch = if self.gear[2] { 0.0 } else { ramp(lamp, 0.8, 1.0) };
         let (best, half, water, most, base, harm) = match p {
             Plant::Weed => (21.0, 0.22, 1.0, 60.0, 0.035, 0.3 * ramp(t - g.warm, 29.0, 35.0) + 0.1 * (1.0 - breath)),
             Plant::Moss => {
                 let water = ramp(wet, 0.25 - 0.15 * dry, 0.55 - 0.27 * dry);
-                (19.0, 0.2, water, 40.0, 0.035 + 0.01 * autumn, 0.22 * (1.0 - water) + 0.2 * scorch)
+                (19.0, 0.2, water, 40.0, 0.0375, 0.22 * (1.0 - water) + 0.2 * scorch)
             }
             Plant::Fern => {
                 let water = ramp(wet, 0.15 - 0.1 * dry, 0.4 - 0.2 * dry) * (1.0 - ramp(wet, 0.8, 0.98));
-                (23.0, 0.28, water, 45.0, 0.03 + 0.04 * autumn, 0.22 * (1.0 - water) + 0.1 * scorch)
+                (23.0, 0.28, water, 45.0, 0.04, 0.22 * (1.0 - water) + 0.1 * scorch)
             }
         };
         let (mass, seen, rate, burn) = match p {
             // Algae shade the pond.
             Plant::Weed => (self.weed, lamp * (-0.022 * self.algae).exp(), 0.62, 0.07 * pace * breath),
-            Plant::Moss => (self.moss, lamp, 0.55 * flush, 0.07 * pace),
-            Plant::Fern => (self.fern, lamp, 0.62 * flush, 0.07 * pace),
+            Plant::Moss => (self.moss, lamp, 0.55 * loose, 0.07 * pace),
+            Plant::Fern => (self.fern, lamp, 0.62 * loose, 0.07 * pace),
         };
         let (warm, light) = (warmth(t - g.warm, best, 9.0), sat(seen, half * (1.0 - 0.6 * g.tough)));
         let gain = rate * (1.0 - 0.185 * g.tough) * (1.0 - 0.18 * g.lean) * warm * light * food * water * (1.0 - mass / most).max(0.0);
@@ -404,14 +408,14 @@ impl Sim {
         let t = self.temp - g.warm;
         (1.0 - ramp(self.oxygen(), 0.12 - 0.07 * g.tough, 0.4 - 0.2 * g.tough), ramp(t, 27.0, 33.0) + ramp(-t, -12.0, -7.0))
     }
-    /// What is hurting an insect: cold, heat, flooding and winter itself.
-    pub fn bug_harm(&self, g: &Genes) -> [f64; 4] {
+    /// What is hurting an insect or worm: cold, heat, flooding and dry soil.
+    pub fn bug_harm(&self, kind: BugKind, g: &Genes) -> [f64; 4] {
         let t = self.temp - g.warm;
         [
-            0.5 * ramp(-t, -9.0, -4.0),
+            0.5 * ramp(-t, -9.0, -4.0) * (1.0 - 0.3 * g.tough),
             0.6 * ramp(t, 31.0, 36.0),
             0.5 * ramp(self.moisture(), 0.92, 1.0) * (1.0 - 0.6 * g.tough),
-            0.3 * ramp(self.seasons()[3], 0.45, 0.85) * (1.0 - 0.4 * g.tough), // most adults do not see spring
+            if kind == BugKind::Worm { 0.5 * ramp(-self.moisture(), -0.28, -0.12) * (1.0 - 0.6 * g.tough) } else { 0.0 },
         ]
     }
     /// What a krill takes of algae and of scraps, and what it burns: shares of
@@ -425,10 +429,12 @@ impl Sim {
     }
     /// The same for an insect's one kind of food.
     fn bug_meals(&self, kind: BugKind, g: &Genes) -> (f64, f64) {
-        let appetite = 0.9 * warmth(self.temp - g.warm, 23.0, 9.0) * (1.0 - 0.3 * g.lean);
+        let appetite = 0.9 * warmth(self.temp - g.warm, kind.kind().best(), 9.0) * (1.0 - 0.3 * g.lean);
         let need = 1.0 - 0.6 * g.lean;
         let found = match kind {
             BugKind::Beetle => sat(self.litter, 2.0 * need),
+            // Slow eaters, and hard to starve.
+            BugKind::Worm => 0.85 * sat(self.litter, 1.4 * need),
             // Grazing eases off when greenery is thin, so it can recover.
             BugKind::Firefly => sat(self.fern * self.fern, 110.0 * need),
         };
@@ -443,7 +449,7 @@ impl Sim {
     }
     fn bug_fitness(&self, kind: BugKind, g: &Genes) -> f64 {
         let (bite, burn) = self.bug_meals(kind, g);
-        0.3 * bite - burn - self.bug_harm(g).iter().sum::<f64>()
+        0.3 * bite - burn - self.bug_harm(kind, g).iter().sum::<f64>()
     }
     /// The best of a few candidates met at random.
     fn mate(pool: &[Genes], fitness: impl Fn(&Genes) -> f64, rng: &mut Rng) -> Option<Genes> {
@@ -459,7 +465,10 @@ impl Sim {
             Kind::Krill => Genes::mean(self.krill.iter().map(|k| k.genes)),
             Kind::Beetle => bugs(BugKind::Beetle),
             Kind::Firefly => bugs(BugKind::Firefly),
-            _ => Some(self.plant_genes[kind as usize - 3]),
+            Kind::Worm => bugs(BugKind::Worm),
+            Kind::Weed => Some(self.plant_genes[0]),
+            Kind::Moss => Some(self.plant_genes[1]),
+            Kind::Fern => Some(self.plant_genes[2]),
         }
     }
     /// The temperature that the tank's own krill like best.
@@ -472,7 +481,9 @@ impl Sim {
         let c = self.ctl;
         self.light_now = c.light * self.lamp();
         let light = self.light_now;
-        let target = c.thermostat() + self.drift() + light * 3.0;
+        self.tilth = sat(self.bugs.iter().filter(|b| b.kind == BugKind::Worm).map(|b| b.mass).sum(), 1.2);
+        // The lamp warms the globe by day, unless the thermostat evens it out.
+        let target = c.thermostat() + if self.gear[1] { 1.0 } else { light * 3.0 };
         self.temp += (target - self.temp) * (dt * 6.0).min(1.0);
         let t = self.temp;
         let pace = 2f64.powf((t - 20.0) / 10.0);
@@ -568,7 +579,7 @@ impl Sim {
         self.litter -= r;
 
         self.step_krill(dt, pace);
-        self.step_bugs(dt, pace, self.seasons()[3]);
+        self.step_bugs(dt, pace);
 
         if self.day >= self.next_sample {
             self.sample();
@@ -641,27 +652,29 @@ impl Sim {
         self.krill = all;
     }
 
-    fn step_bugs(&mut self, dt: f64, pace: f64, winter: f64) {
+    fn step_bugs(&mut self, dt: f64, pace: f64) {
         let t = self.temp;
         let wet = self.moisture();
         let mut all = std::mem::take(&mut self.bugs);
-        let mut pools = [vec![], vec![]];
+        let mut pools = [vec![], vec![], vec![]];
         for b in &all {
             pools[b.kind as usize].push(b.genes);
         }
         all.retain_mut(|b| {
             b.age += dt;
             b.rest -= dt;
-            let harm: f64 = self.bug_harm(&b.genes).iter().sum();
+            let harm: f64 = self.bug_harm(b.kind, &b.genes).iter().sum();
             let (bite, burn) = self.bug_meals(b.kind, &b.genes);
             let food = match b.kind {
-                BugKind::Beetle => &mut self.litter,
+                BugKind::Beetle | BugKind::Worm => &mut self.litter,
                 BugKind::Firefly => &mut self.fern,
             };
             let bite = (bite * b.mass * (1.0 - b.mass / 0.6).max(0.0) * dt).min(*food * 0.5);
             *food -= bite;
             b.mass += 0.6 * bite;
-            self.litter += 0.4 * bite;
+            // Worm casts are ready for roots; what others leave has yet to rot.
+            let cast = if b.kind == BugKind::Worm { self.respire(0.3 * bite, false) } else { 0.0 };
+            self.litter += 0.4 * bite - cast;
             b.mass -= self.respire(burn * b.mass * pace * dt, false);
             let hungry = ramp(-b.mass, -0.07, -0.03);
             let hurt = harm + 0.3 * hungry;
@@ -675,7 +688,7 @@ impl Sim {
                 let young = b.genes.child(mate, &mut rng);
                 self.rng = rng;
                 let eggs = &mut self.egg_genes[1 + b.kind as usize];
-                *eggs = eggs.blend(young, (0.3 / self.bug_eggs).min(1.0));
+                *eggs = eggs.blend(young, (0.45 / self.bug_eggs).min(1.0));
             }
             let alive = b.health > 0.0 && b.age < b.lifespan;
             if !alive {
@@ -683,11 +696,11 @@ impl Sim {
             }
             alive
         });
-        // Eggs wait out the winter and hatch when it is mild and damp.
-        let warm = (self.egg_genes[1].warm + self.egg_genes[2].warm) / 2.0;
-        let ready = warmth(t - warm, 22.0, 7.0) * ramp(wet, 0.15, 0.4) * ramp(-winter, -0.5, -0.2);
-        if self.bug_eggs >= 0.08 && (self.rng.f() as f64) < 1.2 * ready * self.bug_eggs * dt {
-            let kind = if self.rng.f() < 0.5 { BugKind::Beetle } else { BugKind::Firefly };
+        // Eggs hatch when it is mild and damp.
+        let warm = self.egg_genes[1..].iter().map(|g| g.warm).sum::<f64>() / 3.0;
+        let ready = warmth(t - warm, 22.0, 7.0) * ramp(wet, 0.15, 0.4);
+        if self.bug_eggs >= 0.08 && (self.rng.f() as f64) < 1.6 * ready * self.bug_eggs * dt {
+            let kind = [BugKind::Beetle, BugKind::Firefly, BugKind::Worm][(self.rng.f() * 3.0) as usize % 3];
             if pools[kind as usize].len() < MAX_BUGS {
                 self.bug_eggs -= 0.08;
                 let g = self.egg_genes[1 + kind as usize].varied(1.3, &mut self.rng);
@@ -706,7 +719,7 @@ impl Sim {
     fn sample(&mut self) {
         self.next_sample = self.day + 0.25;
         let count = |kind| self.bugs.iter().filter(|b| b.kind == kind).count() as f32;
-        let bugs = Some([count(BugKind::Beetle), count(BugKind::Firefly)]);
+        let bugs = Some([count(BugKind::Beetle), count(BugKind::Firefly), count(BugKind::Worm)]);
         self.history.push(Sample {
             bugs,
             krill: self.krill.len() as f32,
@@ -751,8 +764,8 @@ impl Sim {
         }
         for h in &self.history {
             let _ = write!(s, "\npast {} {} {}", h.krill, h.algae, h.plants);
-            if let Some([beetles, fireflies]) = h.bugs {
-                let _ = write!(s, " {beetles} {fireflies}");
+            if let Some([beetles, fireflies, worms]) = h.bugs {
+                let _ = write!(s, " {beetles} {fireflies} {worms}");
             }
         }
         s.push_str("\nend\n");
@@ -792,7 +805,7 @@ impl Sim {
                     s.numbers().into_iter().zip(&v).for_each(|(a, b)| *a = *b);
                     pools = true;
                 }
-                "strain" if v.len() == 5 && (0.0..6.0).contains(&v[0]) => {
+                "strain" if v.len() == 5 && (0.0..7.0).contains(&v[0]) => {
                     let g = Genes::read(&v[1..])?;
                     let i = v[0] as usize;
                     if i < 3 { s.plant_genes[i] = g } else { s.egg_genes[i - 3] = g }
@@ -805,16 +818,16 @@ impl Sim {
                     (k.peak, k.lifespan, k.health, k.rest) = (v[1], v[3], v[4], v[5]);
                     s.krill.push(k);
                 }
-                "bug" if (v.len() == 6 || v.len() == 10) && v[1] > 0.0 && s.bugs.len() < 2 * MAX_BUGS => {
-                    let kind = if v[0] == 0.0 { BugKind::Beetle } else { BugKind::Firefly };
+                "bug" if (v.len() == 6 || v.len() == 10) && v[1] > 0.0 && s.bugs.len() < 3 * MAX_BUGS && v[0] <= 2.0 => {
+                    let kind = [BugKind::Beetle, BugKind::Firefly, BugKind::Worm][v[0] as usize];
                     let mut own = Rng::new(s.bugs.len() as u64 + 900);
                     let g = if v.len() == 10 { Genes::read(&v[6..])? } else { Genes::default().varied(1.0, &mut own) };
                     let mut b = Bug::new(kind, v[1], g, &mut own);
                     (b.age, b.lifespan, b.health, b.rest) = (v[2], v[3], v[4], v[5]);
                     s.bugs.push(b);
                 }
-                "past" if v.len() == 3 || v.len() == 5 => {
-                    let bugs = v.get(3..5).map(|b| [b[0] as f32, b[1] as f32]);
+                "past" if matches!(v.len(), 3 | 5 | 6) => {
+                    let bugs = v.get(3..5).map(|b| [b[0] as f32, b[1] as f32, v.get(5).map_or(0.0, |w| *w as f32)]);
                     s.history.push(Sample { krill: v[0] as f32, algae: v[1] as f32, plants: v[2] as f32, bugs });
                 }
                 "end" => {
@@ -877,6 +890,7 @@ impl Sim {
         let bug = match kind {
             Kind::Beetle => Some(BugKind::Beetle),
             Kind::Firefly => Some(BugKind::Firefly),
+            Kind::Worm => Some(BugKind::Worm),
             _ => None,
         };
         let full = match bug {
@@ -1046,8 +1060,7 @@ mod tests {
     }
     /// A simple keeper: follows the advice once a day.
     fn tend(s: &mut Sim) {
-        let want = 20.0 - s.drift();
-        s.ctl.heat = ((want - 10.0) / 24.0).clamp(0.0, 1.0);
+        s.ctl.heat = 10.0 / 24.0;
         if s.algae > 28.0 {
             s.skim();
         }
@@ -1171,7 +1184,7 @@ mod tests {
         s.bug_eggs = 0.0;
         s.bugs.clear();
         let old = s.to_text().replace("krillarium 4", "krillarium 1");
-        let old: Vec<_> = old.lines().filter(|l| !l.starts_with("strain")).map(|l| if l.starts_with("krill ") { l.rsplitn(5, ' ').last().unwrap() } else if l.starts_with("pools") { l.rsplit_once(' ').unwrap().0 } else if l.starts_with("past") { l.rsplitn(3, ' ').last().unwrap() } else { l }).collect();
+        let old: Vec<_> = old.lines().filter(|l| !l.starts_with("strain")).map(|l| if l.starts_with("krill ") { l.rsplitn(5, ' ').last().unwrap() } else if l.starts_with("pools") { l.rsplit_once(' ').unwrap().0 } else if l.starts_with("past") { l.rsplitn(4, ' ').last().unwrap() } else { l }).collect();
         let mut back = Sim::from_text(&old.join("\n")).unwrap();
         assert_eq!(back.krill.len(), s.krill.len());
         assert!(back.history.len() == s.history.len() && back.history.iter().all(|h| h.bugs.is_none()));
@@ -1188,7 +1201,7 @@ mod tests {
         let hold = |seed, warm: f64, set: fn(&mut Sim)| {
             let mut s = Sim::new(seed);
             run(&mut s, 112, |s| {
-                s.ctl.heat = ((21.0 + warm * (s.day / 30.0).min(1.0) - 1.0 - s.drift() - 10.0) / 24.0).clamp(0.0, 1.0);
+                s.ctl.heat = ((21.0 + warm * (s.day / 30.0).min(1.0) - 1.0 - 10.0) / 24.0).clamp(0.0, 1.0);
                 set(s);
                 if s.algae > 28.0 {
                     s.skim();
@@ -1208,23 +1221,23 @@ mod tests {
                 println!("ADAPT {:.1}C krill {} bugs {} | {}", s.temp, s.krill.len(), s.bugs.len(), all(s).map(|g| format!("{:+.1} {:.2} {:.2} g{:.0}", g.warm, g.tough, g.lean, g.age)).join(" | "));
             }
         }
-        for i in 0..6 {
+        for i in 0..7 {
             let w = |t: &[Sim]| mean(t, i, |g| g.warm);
             println!("{:?}: {:.1} {:.1} {:.1}", Kind::ALL[i], w(&cold), w(&mild), w(&hot));
         }
         // Few insects can live in a hot tank, as litter rots before they find it.
-        for i in [0, 3, 4, 5] {
+        for i in [0, 4, 5, 6] {
             let w = |t: &[Sim]| mean(t, i, |g| g.warm);
             assert!(w(&hot) > w(&mild) + 1.5, "{:?}", Kind::ALL[i]);
         }
-        for i in [1, 3, 4, 5] {
+        for i in [1, 4, 5, 6] {
             let w = |t: &[Sim]| mean(t, i, |g| g.warm);
             assert!(w(&cold) < w(&mild) - 0.5, "{:?}", Kind::ALL[i]);
         }
         let dim = group(0.0, |s| (s.ctl.light, s.ctl.mist) = (0.35, 0.2));
-        println!("dim: moss {:.2} {:.2}, mild {:.2} {:.2}", mean(&dim, 4, |g| g.tough), mean(&dim, 4, |g| g.lean), mean(&mild, 4, |g| g.tough), mean(&mild, 4, |g| g.lean));
-        assert!(mean(&dim, 4, |g| g.tough) > mean(&mild, 4, |g| g.tough));
-        assert!(mean(&dim, 4, |g| g.lean) > mean(&mild, 4, |g| g.lean));
+        println!("dim: moss {:.2} {:.2}, mild {:.2} {:.2}", mean(&dim, 5, |g| g.tough), mean(&dim, 5, |g| g.lean), mean(&mild, 5, |g| g.tough), mean(&mild, 5, |g| g.lean));
+        assert!(mean(&dim, 5, |g| g.tough) > mean(&mild, 5, |g| g.tough));
+        assert!(mean(&dim, 5, |g| g.lean) > mean(&mild, 5, |g| g.lean));
         let stale = group(0.0, |s| (s.ctl.pump, s.ctl.day_len) = (0.02, 0.45));
         println!("gills: {:.2}, mild {:.2}", mean(&stale, 0, |g| g.tough), mean(&mild, 0, |g| g.tough));
         for s in &stale {
@@ -1266,8 +1279,8 @@ mod tests {
             }
             let before = s.totals();
             let had = (s.krill.len(), s.bugs.len());
-            assert!(s.stock(Kind::Krill, 5) && s.stock(Kind::Beetle, 3) && s.stock(Kind::Firefly, 3), "{days}");
-            assert_eq!((s.krill.len(), s.bugs.len()), (had.0 + 5, had.1 + 6));
+            assert!(s.stock(Kind::Krill, 5) && s.stock(Kind::Beetle, 3) && s.stock(Kind::Firefly, 3) && s.stock(Kind::Worm, 3), "{days}");
+            assert_eq!((s.krill.len(), s.bugs.len()), (had.0 + 5, had.1 + 9));
             assert!(!s.silent());
             for (a, b) in before.iter().zip(s.totals()) {
                 assert!((a - b).abs() < 1e-9, "{before:?} {:?}", s.totals());
@@ -1285,28 +1298,69 @@ mod tests {
             }
             while s.stock(Kind::Krill, 5) {}
             while s.stock(Kind::Beetle, 3) {}
-            assert!(s.krill.len() <= MAX_KRILL && s.bugs.len() <= 2 * MAX_BUGS);
+            assert!(s.krill.len() <= MAX_KRILL && s.bugs.len() <= 3 * MAX_BUGS);
             let text = s.to_text();
             assert_eq!(Sim::from_text(&text).unwrap().to_text(), text);
         }
     }
 
     #[test]
-    fn insects_come_back_each_year() {
+    fn seasons_stay_outside() {
+        // The same tank in spring and in autumn goes exactly the same way.
+        let mut a = Sim::new(5);
+        let mut b = Sim::new(5);
+        b.day += 24.0;
+        b.next_sample += 24.0;
+        for _ in 0..60 {
+            a.advance(0.5);
+            b.advance(0.5);
+            assert!(a.calendar().0 != b.calendar().0);
+            assert!((a.temp - b.temp).abs() < 1e-6 && (a.fern - b.fern).abs() < 1e-6 && a.krill.len() == b.krill.len() && a.bugs.len() == b.bugs.len());
+        }
+    }
+
+    #[test]
+    fn insects_and_worms_live_all_year() {
         for seed in 1..6 {
             let mut s = Sim::new(seed);
-            let (mut summer, mut winter) = (vec![], vec![]);
-            run(&mut s, 48 * 4, |s| {
+            let mut seen = [0; 3];
+            let mut fewest = 99;
+            run(&mut s, 200, |s| {
                 tend(s);
-                match s.day % YEAR {
-                    d if (16.0..22.0).contains(&d) => summer.push(s.bugs.len()),
-                    d if (44.0..47.0).contains(&d) => winter.push(s.bugs.len()),
-                    _ => (),
+                if s.day > 20.0 {
+                    fewest = fewest.min(s.bugs.len());
+                    for k in [BugKind::Beetle, BugKind::Firefly, BugKind::Worm] {
+                        seen[k as usize] += s.bugs.iter().any(|b| b.kind == k) as usize;
+                    }
                 }
             });
-            let mean = |v: &[usize]| v.iter().sum::<usize>() as f64 / v.len() as f64;
-            assert!(mean(&summer) > 5.0 && mean(&summer) > mean(&winter) * 1.5, "seed {seed}: {} {}", mean(&summer), mean(&winter));
+            println!("YEAR {seed}: days seen {seen:?}, fewest {fewest}, end {} krill, {:.1} weed {:.1} moss {:.1} fern, {:.1} litter", s.krill.len(), s.weed, s.moss, s.fern, s.litter);
+            assert!(fewest >= 4 && seen.iter().all(|n| *n > 120), "{seed}: {seen:?} {fewest}");
         }
+    }
+
+    #[test]
+    fn worms_feed_the_soil() {
+        let grown = |worms: bool| {
+            let mut s = Sim::new(8);
+            let mut got = 0.0;
+            for _ in 0..40 {
+                if !worms {
+                    let lost: f64 = s.bugs.iter().filter(|b| b.kind == BugKind::Worm).map(|b| b.mass).sum();
+                    s.bugs.retain(|b| b.kind != BugKind::Worm);
+                    s.litter += lost;
+                }
+                s.advance(0.5);
+                got += s.growth(Plant::Moss).gain / s.light_now.max(0.2);
+            }
+            got
+        };
+        let (with, without) = (grown(true), grown(false));
+        assert!(with > without * 1.02, "{with} {without}");
+        let s = Sim::new(8);
+        assert!(s.bug_harm(BugKind::Worm, &Genes::default())[3] == 0.0);
+        let dry = Sim { soil: 5.0, ..s };
+        assert!(dry.bug_harm(BugKind::Worm, &Genes::default())[3] > 0.2 && dry.bug_harm(BugKind::Beetle, &Genes::default())[3] == 0.0);
     }
 
     #[test]
@@ -1348,10 +1402,22 @@ mod tests {
         for (x, y) in before.iter().zip(geared.totals()) {
             assert!((x - y).abs() < 1e-6);
         }
-        assert!(b > a, "{b} {a}");
-        geared.day = 18.0;
-        plain.day = 18.0;
-        assert!(geared.drift() < plain.drift() * 0.6);
+        // Over weeks the rest of the tank evens it out, so look at thin water.
+        for s in [&mut plain, &mut geared] {
+            s.o2_air += s.o2_water - 2.0;
+            s.o2_water = 2.0;
+            s.advance(0.2);
+        }
+        assert!(geared.oxygen() > plain.oxygen() * 1.1 && b > a * 0.95, "{} {} {b} {a}", geared.oxygen(), plain.oxygen());
+        // The thermostat evens out day and night.
+        let swing = |s: &mut Sim| {
+            let t: Vec<f64> = (0..48).map(|_| {
+                s.advance(1.0 / 48.0);
+                s.temp
+            }).collect();
+            t.iter().cloned().fold(0.0, f64::max) - t.iter().cloned().fold(99.0, f64::min)
+        };
+        assert!(swing(&mut geared) < 0.2 && swing(&mut plain) > 1.0);
         geared.light_now = 1.0;
         plain.light_now = 1.0;
         assert!(geared.growth(Plant::Moss).stress < plain.growth(Plant::Moss).stress);
