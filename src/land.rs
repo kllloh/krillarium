@@ -47,6 +47,8 @@ const GRID: usize = 41;
 /// How high and low the ground may go, in globe radii.
 const HIGH: f32 = 0.32;
 const LOW: f32 = -0.70;
+/// Ground at these heights is just right for bulrushes.
+const REEDY: std::ops::Range<f32> = -0.31..-0.20;
 
 /// Everything the player has done to the landscape, apart from decorations.
 #[derive(Clone, Default, PartialEq)]
@@ -216,6 +218,29 @@ impl Land {
                 l.flowers.push((q, rng.range(0.038, 0.062), opens));
             }
         }
+        // More plants for the bank, and bulrushes along the shore. They come after
+        // everything else, so that landscapes from older saves keep their places.
+        let mut rng = Rng::new(seed ^ 0xB07A);
+        let mut reeds = 0;
+        for _ in 0..9000 {
+            let q = l.anywhere(&mut rng);
+            let h = l.base(q);
+            let clear = l.stones.iter().all(|s| q.distance(vec2(s.at.x, s.at.z)) > s.r + 0.03);
+            if !clear || vec3(q.x, h + 0.2, q.y).length() > 0.90 {
+                continue;
+            }
+            if l.field(q) < 0.42 && l.ferns.len() < 21 && l.ferns.iter().all(|f| f.0.distance(q) > 0.135) && l.shrooms.iter().all(|f| f.distance(q) > 0.07) {
+                l.ferns.push((q, rng.range(0.65, 1.0)));
+            }
+            if REEDY.contains(&h) && reeds < 11 && noise(q.x * 3.0 + 4.0, q.y * 3.0 + 7.0) > 0.45 && l.weeds.iter().all(|w| w.0.distance(q) > 0.04) {
+                l.weeds.push((q, rng.range(0.7, 1.0)));
+                reeds += 1;
+            }
+        }
+        // The order is the order in which they come up, so mix the kinds.
+        for i in (1..l.weeds.len()).rev() {
+            l.weeds.swap(i, (rng.f() * (i + 1) as f32) as usize % (i + 1));
+        }
         let heights = (0..GRID * GRID).map(|i| l.raw(Self::node(i))).collect();
         l.wild = Wild { stones: l.stones.clone(), ferns: l.ferns.clone(), weeds: l.weeds.clone(), shrooms: l.shrooms.clone(), flowers: l.flowers.clone(), heights };
         l
@@ -301,7 +326,7 @@ impl Land {
             (l.shape.at(q) == 0.0 || h > -0.14 && vec3(q.x, h + 0.12, q.y).length() < 0.90) && clear(l, q)
         };
         self.ferns = wild.ferns.iter().filter(|f| dry(self, f.0)).copied().collect();
-        self.weeds = wild.weeds.iter().filter(|w| self.base(w.0) < -0.36 && clear(self, w.0)).copied().collect();
+        self.weeds = wild.weeds.iter().filter(|w| (self.base(w.0) < -0.36 || REEDY.contains(&self.base(w.0))) && clear(self, w.0)).copied().collect();
         self.shrooms = wild.shrooms.iter().filter(|q| dry(self, **q)).copied().collect();
         self.flowers = wild.flowers.iter().filter(|f| self.grows(f.0, 0.0) && clear(self, f.0)).copied().collect();
         if self.shape != Shape::default() {
@@ -488,7 +513,7 @@ mod tests {
             l.resettle();
             assert!(l.field(q) < 0.46 && l.earthy(q.x * R + C, q.y * R + C));
             assert!(l.base(l.pool) < -0.3, "{seed}: the krill still have a home");
-            assert!(l.weeds.iter().all(|w| l.base(w.0) < -0.3) && l.ferns.iter().all(|f| l.base(f.0) > -0.2));
+            assert!(l.weeds.iter().all(|w| l.base(w.0) < -0.19) && l.ferns.iter().all(|f| l.base(f.0) > -0.2));
             // Dig as hard as possible: some land is always left, and the reverse.
             let mut rng = Rng::new(seed);
             for brush in [Brush::Lower, Brush::Raise] {

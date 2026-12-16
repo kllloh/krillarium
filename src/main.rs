@@ -1,4 +1,5 @@
 mod audio;
+mod burrows;
 mod canvas;
 mod genes;
 mod gfx;
@@ -9,7 +10,9 @@ mod scene;
 mod shaders;
 mod shop;
 mod sim;
+mod species;
 mod stats;
+mod temper;
 mod ui;
 
 use canvas::Canvas;
@@ -17,10 +20,12 @@ use gfx::Gfx;
 use macroquad::prelude as mq;
 use ui::{App, Pointer};
 
-/// The smallest layout that fits everything, in points. Larger windows draw
-/// the same layout with more pixels, and spare room becomes more picture.
+/// The smallest layout that fits everything, in points.
 const MIN_W: f32 = 640.0;
 const MIN_H: f32 = 360.0;
+/// Where there is space, the panel is drawn this much smaller, which leaves
+/// more of the window to the globe.
+const ROOMY: f32 = 1.25;
 
 fn main() {
     #[cfg(target_arch = "wasm32")]
@@ -96,14 +101,16 @@ impl Pace {
 impl Screen {
     fn new() -> Result<Screen, String> {
         let gfx = Gfx::new(unsafe { mq::get_internal_gl() }.quad_context).map_err(|e| format!("{e}"))?;
-        let mut font = mq::load_ttf_font_from_bytes(include_bytes!("../assets/FiraSans-Bold.ttf")).map_err(|e| format!("{e}"))?;
+        let mut font = mq::load_ttf_font_from_bytes(include_bytes!("../assets/STIXGeneralBol.ttf")).map_err(|e| format!("{e}"))?;
         font.set_filter(mq::FilterMode::Linear);
         Ok(Screen { gfx, font, cv: Canvas::new(MIN_W, MIN_H), pace: Pace::new() })
     }
     /// Real pixels per window unit, and per point.
     fn scale() -> (f32, f32) {
         let dpi = mq::screen_dpi_scale();
-        (dpi, (mq::screen_width() * dpi / MIN_W).min(mq::screen_height() * dpi / MIN_H).max(0.1))
+        let fit = (mq::screen_width() / MIN_W).min(mq::screen_height() / MIN_H);
+        // On a phone the words stay as large as they can be.
+        (dpi, (fit / ROOMY).max(fit.min(1.0)).max(0.1) * dpi)
     }
     fn draw(&mut self, app: &mut App, ptr: Pointer) {
         let (dpi, k) = Self::scale();
@@ -111,7 +118,7 @@ impl Screen {
         self.cv.clear(pw / k, ph / k);
         let frame = app.draw(&mut self.cv, ptr, k);
         let gl = unsafe { mq::get_internal_gl() };
-        self.gfx.draw(gl.quad_context, &app.scene.land, &frame, (pw, ph), self.pace.detail);
+        self.gfx.draw(gl.quad_context, &app.scene.land, &app.scene.burrows, &frame, (pw, ph), self.pace.detail);
         self.gfx.shapes(gl.quad_context, (pw, ph), &self.cv.shapes(k));
         self.cv.write(&self.font, k, dpi);
     }
@@ -127,8 +134,8 @@ async fn run() {
                 panic!("{e}");
             }
             loop {
-                mq::clear_background(mq::Color::from_hex(0x10202c));
-                mq::draw_text("Sorry, Krillarium could not start its graphics on this device.", 20.0, 40.0, 24.0, mq::WHITE);
+                mq::clear_background(mq::Color::from_hex(0xebdfc1));
+                mq::draw_text("Sorry, Krillarium could not start its graphics on this device.", 20.0, 40.0, 24.0, mq::BLACK);
                 mq::next_frame().await;
             }
         }
@@ -272,6 +279,13 @@ async fn shot(mut screen: Screen, path: &str) {
         Some("tap") => drop(app.scene.tap(150.0, 200.0, &mut app.sim)),
         Some("hatch") => app.scene.flourish(scene::Flourish::Hatch, &app.sim),
         Some("skim") => app.scene.flourish(scene::Flourish::Skim, &app.sim),
+        Some("treat") => {
+            app.pearls = 99.0;
+            for (x, y) in [(150.0, 190.0), (190.0, 200.0), (120.0, 110.0), (170.0, 90.0)] {
+                app.drop_treat(x, y, temper::Treat::Honey);
+            }
+            (0..150).for_each(|_| app.update(1.0 / 60.0));
+        }
         Some("prune") => app.scene.flourish(scene::Flourish::Prune, &app.sim),
         _ => (),
     }
@@ -279,7 +293,7 @@ async fn shot(mut screen: Screen, path: &str) {
         (0..16).for_each(|_| app.update(1.0 / 60.0));
     }
     if std::env::args().any(|a| a == "--decor") {
-        app.furnish();
+        app.furnish(arg("--decor").is_some_and(|d| d == "ruins"));
         (0..200).for_each(|_| app.update(1.0 / 60.0));
     }
     if std::env::args().any(|a| a == "--sculpt") {
@@ -289,7 +303,11 @@ async fn shot(mut screen: Screen, path: &str) {
     }
     if let Some(tab) = arg("--shop") {
         app.shop = true;
-        app.living = tab == "animals";
+        app.tab = match tab.as_str() {
+            "animals" => ui::Tab::Animals,
+            "supplies" => ui::Tab::Supplies,
+            _ => ui::Tab::Decor,
+        };
     }
     if let Some(what) = arg("--pick") {
         assert!(app.inspect_any(&what), "no {what} in sight");

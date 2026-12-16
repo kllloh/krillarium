@@ -23,6 +23,14 @@ uniform vec4 u_grow;    // fern, weed, moss, flowers
 uniform vec4 u_grow2;   // weeds shown, mushrooms shown, warmth of weed and of land plants
 uniform vec4 u_cam;     // clip = (plane - xy) * zw
 uniform vec4 u_extra;
+uniform vec4 u_soil;    // how high tunnels are flooded, wetness of the soil
+// The inks and paper of a hand-coloured plate.
+const vec3 INK = vec3(0.17, 0.112, 0.075);
+const vec3 PAPER = vec3(0.945, 0.900, 0.790);
+// What falls on the page: lamplight by day and the moon by night.
+vec3 page() { return mix(vec3(0.37, 0.42, 0.55), vec3(1.0, 0.99, 0.965), u_lamp.w); }
+// Engraved lines stay this far apart whatever the zoom.
+float gap() { return max(u_view.w * 4.3, 0.0105 / u_cam.w); }
 // Strains bred in warmth turn golden, and those bred in the cold bluer.
 vec3 strain(vec3 c, float w) {
     float l = dot(c, vec3(0.35, 0.55, 0.10));
@@ -42,13 +50,16 @@ float noise(vec2 p) {
     f = f * f * (3.0 - 2.0 * f);
     return mix(mix(hash(i), hash(i + vec2(1, 0)), f.x), mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), f.x), f.y);
 }
+// One set of engraved lines across `a`, thicker where `dark` nears 1.
+float strokes(float a, float dark) {
+    float soft = u_view.w / gap() * 1.5;
+    return smoothstep(dark + soft, dark - soft, abs(fract(a) - 0.5) * 2.0) * smoothstep(0.0, 0.15, dark);
+}
 "#;
 
 /// Lighting, shadow and water for anything solid.
 const LIT: &str = r#"
 uniform sampler2D shadow;
-const vec3 INK = vec3(0.055, 0.085, 0.15);
-
 float unpack(vec4 c) { return dot(c, vec4(1.0, 1.0 / 255.0, 1.0 / 65025.0, 0.0)); }
 float shade(vec3 p, vec3 n) {
     vec3 s = (u_lvp * vec4(p + n * 0.012, 1.0)).xyz * 0.5 + 0.5;
@@ -72,50 +83,56 @@ float caustic(vec2 p) {
     return smoothstep(0.62, 0.0, abs(v - 2.3));
 }
 
-// See a point through however much pond lies between it and the viewer.
+// See a point through however much pond lies between it and the viewer: a
+// transparent wash of verdigris, laid on thicker where the water is deep.
 vec3 through_water(vec3 c, vec3 p, float clear) {
     float up = (u_water.x - p.y) / u_view.y;
     if (up <= 0.0 || dot(p, p) > 1.0) return c;
     float b = dot(p, u_view.xyz);
     float glass = -b + sqrt(max(b * b - dot(p, p) + 1.0, 0.0));
     float d = min(up, max(glass - 0.035, 0.0));
-    float k = (1.0 - exp(-d * 1.85)) * clear;
-    float bright = 0.16 + 0.84 * u_lamp.w;
-    vec3 near = vec3(0.14, 0.76, 0.78), deep = vec3(0.02, 0.33, 0.50);
-    vec3 w = mix(near, deep, smoothstep(0.0, 1.0, d * 1.15));
-    w = mix(w, vec3(0.42, 0.62, 0.18), u_water.y * 0.8);
-    c *= mix(vec3(1.0), vec3(0.40, 0.95, 1.10), min(k * 1.6, 1.0));
-    return mix(c, w * bright, k * (0.78 + 0.22 * u_water.y));
+    float k = (1.0 - exp(-d * 1.05)) * clear;
+    vec3 w = mix(vec3(0.53, 0.72, 0.66), vec3(0.28, 0.48, 0.50), smoothstep(0.0, 1.2, d));
+    w = mix(w, vec3(0.50, 0.55, 0.22), u_water.y * 0.85);
+    c *= mix(vec3(1.0), vec3(0.62, 0.90, 0.88), min(d * 1.8, 1.0) * clear);
+    return mix(c, w * page(), k * (0.62 + 0.30 * u_water.y));
 }
 
-float keep = 0.0; // light that shadows cannot take away
+float keep = 0.0;  // light that shadows cannot take away
+float lines = 1.0; // how strongly a surface is engraved
 vec3 lit(vec3 base, vec3 n, vec3 p, float gloss) {
     float sh = max(shade(p, n), keep);
     float d = dot(n, u_light.xyz) * 0.5 + 0.5;
-    // Two soft cartoon steps laid over a smooth falloff.
-    float band = 0.45 * smoothstep(0.40, 0.56, d) + 0.30 * smoothstep(0.74, 0.86, d) + 0.25 * d;
-    band *= mix(0.34, 1.0, sh);
-    vec3 amb = mix(u_gnd.rgb, u_sky.rgb, n.y * 0.5 + 0.5);
-    vec3 c = base * (amb + u_lamp.rgb * u_light.w * band);
-    if (p.y < u_water.x && n.y > 0.0) c += base * u_lamp.rgb * u_light.w * sh * caustic(p.xz + p.y * 0.3) * 0.55 * n.y;
+    float t = mix(0.16, 1.0, smoothstep(0.12, 0.92, d)) * mix(0.50, 1.0, sh);
+    // Colour is thin where the light falls and pools in the shade, with the
+    // grain of the paper showing through.
+    vec2 q = vec2(dot(p, u_right.xyz), dot(p, u_up.xyz));
+    float grain = noise(q * 210.0) * 0.6 + noise(q * 90.0 + 7.0) * 0.4;
+    vec3 c = pow(base, vec3(mix(1.55, 0.86, t))) * (0.93 + 0.12 * grain);
+    c = mix(c, PAPER, 0.20 * smoothstep(0.80, 1.0, t) + 0.05);
+    // Lines that bend round the form, crossed again where it is darkest.
+    float k = 1.0 - t, g = gap();
+    float bend = dot(n, u_up.xyz) * 1.3;
+    float ink = strokes(dot(q, vec2(0.60, 0.80)) / g + bend, smoothstep(0.30, 1.0, k) * 0.62);
+    ink = max(ink, strokes(dot(q, vec2(-0.85, 0.53)) / g - bend, smoothstep(0.60, 1.05, k) * 0.55));
+    c = mix(c, INK, ink * 0.50 * lines);
+    c *= page();
+    if (p.y < u_water.x && n.y > 0.0) c += c * sh * caustic(p.xz + p.y * 0.3) * 0.26 * n.y * u_lamp.w;
     // The brightest comes first, so if it is out they all are.
     if (u_flies[0].w > 0.01) for (int i = 0; i < 6; i++) {
         vec3 d = u_flies[i].xyz - p;
         float l = dot(d, d);
-        c += (base * 0.8 + 0.1) * vec3(0.85, 1.0, 0.35) * u_flies[i].w * exp(-l * 55.0) * (0.4 + 0.6 * max(dot(n, d) / sqrt(l + 1e-5), 0.0));
+        c += (base * 0.7 + 0.1) * vec3(0.95, 0.90, 0.36) * u_flies[i].w * exp(-l * 55.0) * (0.4 + 0.6 * max(dot(n, d) / sqrt(l + 1e-5), 0.0));
     }
-    float rim = 1.0 - max(dot(n, u_view.xyz), 0.0);
-    c += (u_sky.rgb * 0.45 + 0.05) * smoothstep(0.62, 0.95, rim) * (0.35 + gloss) * base;
     vec3 h = normalize(u_light.xyz + u_view.xyz);
-    c += gloss * smoothstep(0.955, 0.985, dot(n, h)) * (0.25 + u_light.w * sh) * 0.75;
-    return c;
+    return mix(c, PAPER * page(), gloss * smoothstep(0.93, 0.985, dot(n, h)) * (0.35 + 0.65 * sh));
 }
 
 vec4 snow_on(vec3 c, vec3 n, vec3 p) {
     if (u_season.w < 0.08 || n.y < 0.45) return vec4(c, 0.0);
     float f = noise(p.xz * 9.0 + 5.0) * 0.6 + noise(p.xz * 31.0) * 0.22;
     float s = smoothstep(0.0, 0.07, u_season.w * 0.66 - 0.06 - f) * smoothstep(0.45, 0.7, n.y);
-    return vec4(mix(c, mix(vec3(0.70, 0.76, 0.86), vec3(0.79, 0.81, 0.86), noise(p.xz * 14.0)), s), s);
+    return vec4(mix(c, mix(vec3(0.84, 0.85, 0.85), vec3(0.93, 0.92, 0.88), noise(p.xz * 14.0)), s), s);
 }
 "#;
 
@@ -130,7 +147,8 @@ float grown;
 vec3 place() {
     float kind = in_params.x, rank = in_params.y, t = u_gnd.w;
     grown = 1.0;
-    if (kind > 5.5) grown = smoothstep(rank, rank + 0.12, u_grow2.y * 0.55); // fallen leaves are the litter
+    if (kind > 6.5) grown = u_grow.y * smoothstep(rank - 0.06, rank, u_grow2.x);
+    else if (kind > 5.5) grown = smoothstep(rank, rank + 0.12, u_grow2.y * 0.55); // fallen leaves are the litter
     else if (kind > 4.5) grown = smoothstep(rank - 0.08, rank, u_grow2.y);
     else if (kind > 3.5) grown = smoothstep(rank, rank + 0.06, u_grow.w);
     else if (kind > 2.5) grown = smoothstep(rank, rank + 0.10, u_grow.z);
@@ -141,6 +159,11 @@ vec3 place() {
     vec3 p = in_root + o;
     vec2 gust = vec2(sin(t * 1.25 + in_root.x * 7.0 + in_pos.y * 9.0), cos(t * 1.05 + in_root.z * 8.0 + in_pos.y * 7.0));
     p.xz += gust * in_params.z * grown;
+    if (kind > 7.5) {
+        // Lily pads ride on the surface.
+        p.y = u_water.x + 0.004 + o.y;
+        p.xz *= min(1.0, 0.93 * sqrt(1.0 - u_water.x * u_water.x) / max(length(p.xz), 0.01));
+    }
     if (kind > 1.5 && kind < 2.5) {
         // Tall weed trails along the underside of the surface.
         float over = max(p.y - (u_water.x - 0.014), 0.0);
@@ -168,7 +191,7 @@ pub fn solid_frag() -> String {
     format!("{COMMON}{LIT}{}", r#"
 varying vec3 v_p; varying vec3 v_n; varying vec4 v_c; varying vec4 v_k;
 void main() {
-    if (u_extra.x > 0.0) { gl_FragColor = vec4(through_water(INK, v_p, 1.0 - u_extra.y), 1.0); return; }
+    if (u_extra.x > 0.0) { gl_FragColor = vec4(through_water(INK * page(), v_p, 1.0 - u_extra.y), 1.0); return; }
     vec3 n = normalize(v_n), base = v_c.rgb;
     float kind = v_k.x, rank = v_k.y;
     bool leafy = v_c.a < 0.5;
@@ -176,21 +199,23 @@ void main() {
     if (kind > 0.5 && kind < 1.5) {
         base = mix(base, vec3(0.62, 0.48, 0.30) * (0.6 + base.g * 0.6), u_water.w);
     }
-    if (kind > 0.5 && kind < 3.5) base = strain(base, kind > 1.5 && kind < 2.5 ? u_grow2.z : u_grow2.w);
+    if ((kind > 0.5 && kind < 3.5) || kind > 6.5) base = strain(base, (kind > 1.5 && kind < 2.5) || kind > 6.5 ? u_grow2.z : u_grow2.w);
     if (leafy) {
-        // Drawn edge and midrib.
-        base *= 1.0 - 0.42 * smoothstep(0.70, 0.95, v_k.w);
-        base *= 1.0 + 0.16 * smoothstep(0.20, 0.0, v_k.w);
+        // Drawn edge, midrib and veins.
+        lines = 0.55;
+        base = mix(base, base * base * 0.8 + INK * 0.15, 0.75 * smoothstep(0.72, 0.96, v_k.w));
+        base = mix(base, PAPER, 0.28 * smoothstep(0.16, 0.0, v_k.w));
+        base = mix(base, INK, 0.16 * smoothstep(0.30, 0.10, abs(fract(v_c.a * 18.0 - v_k.w * 1.6) - 0.5)) * step(0.02, v_c.a));
         n = normalize(mix(n, vec3(0.0, 1.0, 0.0), 0.35));
     }
     vec3 raw = base;
     // Snow settles on the lid and stand, never inside.
     float snowed = 0.0;
     if (u_extra.z > 0.5) { vec4 s = snow_on(base, n, v_p); base = mix(base, s.rgb, s.a); snowed = s.a; }
-    vec3 c = lit(base, n, v_p, leafy ? 0.06 : (v_c.a > 1.5 ? 0.55 * (1.0 - snowed) : 0.10));
-    if (leafy) c += raw * u_lamp.rgb * u_light.w * 0.12;
-    if (v_c.a > 3.5) c = mix(c, vec3(1.0, 0.80, 0.38), 1.0 - u_lamp.w);
-    else if (v_c.a > 2.5) c = mix(vec3(0.16, 0.24, 0.32), vec3(1.0, 0.95, 0.78), u_lamp.w);
+    vec3 c = lit(base, n, v_p, leafy ? 0.0 : (v_c.a > 1.5 ? 0.75 * (1.0 - snowed) : 0.12));
+    if (leafy) c += raw * page() * 0.07;
+    if (v_c.a > 3.5) c = mix(c, vec3(1.0, 0.78, 0.36), 1.0 - u_lamp.w);
+    else if (v_c.a > 2.5) c = mix(vec3(0.30, 0.31, 0.34), vec3(1.0, 0.95, 0.76), u_lamp.w);
     // Decorations keep their colours under water.
     gl_FragColor = vec4(through_water(c, v_p, 1.0 - u_extra.y), 1.0);
 }"#)
@@ -214,6 +239,8 @@ void main() {
 pub fn land_frag() -> String {
     format!("{COMMON}{LIT}{}", r#"
 varying vec3 v_p; varying vec3 v_n; varying vec4 v_c; varying vec4 v_k;
+uniform sampler2D burrows; // tunnels in the slice against the glass
+uniform sampler2D furrows; // and over the ground
 
 // Rounded pebbles: x is a shade per pebble, y is 1 inside. The pattern
 // repeats every `round` across, so that it can meet itself behind the globe.
@@ -234,8 +261,8 @@ vec2 pebbles(vec2 p, float round) {
 void main() {
     vec3 n = normalize(v_n), p = v_p;
     float grain = noise(p.xz * 46.0), soft = noise(p.xz * 13.0 + 3.0);
-    vec3 sand = mix(vec3(0.93, 0.77, 0.53), vec3(1.0, 0.87, 0.64), soft);
-    vec3 earth = mix(vec3(0.42, 0.27, 0.25), vec3(0.54, 0.35, 0.29), soft);
+    vec3 sand = mix(vec3(0.87, 0.76, 0.56), vec3(0.94, 0.86, 0.68), soft);
+    vec3 earth = mix(vec3(0.46, 0.33, 0.23), vec3(0.58, 0.43, 0.30), soft);
     vec3 c;
     float gloss = 0.0;
     if (v_c.a > 0.5) {
@@ -247,32 +274,52 @@ void main() {
         float top = v_c.b;
         float earthy = smoothstep(0.50, 0.46, v_c.r);
         c = mix(sand, earth, earthy);
-        c = mix(c, mix(vec3(0.36, 0.22, 0.24), vec3(0.44, 0.28, 0.26), noise(ring * 2.8 + 40.0 + p.y * vec2(18.0, 9.0))), smoothstep(0.0, 0.008, top - 0.07 - wave * 0.6));
+        c = mix(c, mix(vec3(0.42, 0.30, 0.21), vec3(0.52, 0.38, 0.26), noise(ring * 2.8 + 40.0 + p.y * vec2(18.0, 9.0))), smoothstep(0.0, 0.008, top - 0.07 - wave * 0.6));
         vec2 s = pebbles(vec2(a * 57.0 / 6.2831853, p.y * 14.4), 57.0);
         c = mix(c, c * (1.12 + 0.35 * s.x), s.y * step(0.62, s.x) * step(0.09, top));
-        c = mix(c, vec3(0.90, 0.70, 0.47), smoothstep(0.0, 0.006, -0.735 - wave - p.y));
+        c = mix(c, vec3(0.82, 0.69, 0.48), smoothstep(0.0, 0.006, -0.735 - wave - p.y));
         vec2 g = pebbles(vec2(a * 114.0 / 6.2831853, p.y * 21.6), 114.0);
-        vec3 stones = mix(vec3(0.13, 0.30, 0.38), mix(vec3(0.24, 0.52, 0.58), vec3(0.52, 0.72, 0.70), g.x), g.y);
+        vec3 stones = mix(vec3(0.32, 0.28, 0.24), mix(vec3(0.56, 0.54, 0.48), vec3(0.76, 0.73, 0.63), g.x), g.y);
         c = mix(c, stones, smoothstep(0.0, 0.006, -0.775 - wave - p.y));
         c *= 1.0 - 0.35 * smoothstep(0.012, 0.0, top) ;
         n = normalize(n + u_view.xyz * 0.6 + vec3(0.0, 0.5, 0.0));
+        // Tunnels: hollow, with a firm wall, and water standing in them up to
+        // the level that the soil holds.
+        float open = texture2D(burrows, vec2(a / 6.2831853, (p.y + 0.72) / 1.04)).r;
+        float hole = smoothstep(0.44, 0.56, open) * step(0.004, top);
+        c = mix(c, c * 0.62, smoothstep(0.16, 0.44, open) * (1.0 - hole));
+        if (hole > 0.0) {
+            float lap = u_soil.x + 0.0035 * sin(a * 130.0 + u_gnd.w * 1.7);
+            vec3 air = mix(vec3(0.21, 0.145, 0.10), vec3(0.34, 0.25, 0.17), smoothstep(0.95, 0.55, open));
+            vec3 wet = mix(vec3(0.33, 0.55, 0.56), vec3(0.56, 0.75, 0.70), smoothstep(0.95, 0.55, open) + 0.25 * noise(vec2(a * 60.0 + u_gnd.w * 0.5, p.y * 90.0)));
+            float in_water = smoothstep(lap + 0.002, lap - 0.002, p.y);
+            vec3 inside = mix(air, wet, in_water);
+            inside = mix(inside, PAPER, 0.85 * smoothstep(0.0035, 0.0012, abs(p.y - lap)));
+            c = mix(c, inside, hole);
+            lines = 1.0 - 0.8 * hole;
+        }
     } else {
         float shore = u_water.x - p.y;
         c = mix(sand, sand * vec3(0.72, 0.66, 0.62), smoothstep(-0.028, -0.004, shore + (soft - 0.5) * 0.014));
         // Ripples combed into the pond floor, and rot gathering on it.
         c *= 1.0 - 0.07 * smoothstep(0.2, 0.9, sin(p.x * 60.0 + sin(p.z * 22.0) * 2.2)) * step(0.05, shore);
-        c = mix(c, vec3(0.45, 0.33, 0.28), smoothstep(0.0, 0.10, u_water.z - noise(p.xz * 17.0 + 9.0)) * step(0.0, shore) * 0.8);
+        c = mix(c, vec3(0.44, 0.35, 0.25), smoothstep(0.0, 0.10, u_water.z - noise(p.xz * 17.0 + 9.0)) * step(0.0, shore) * 0.8);
         float e = smoothstep(0.464, 0.460, v_c.r + (soft - 0.5) * 0.018);
         vec2 s = pebbles(p.xz * 30.0, 0.0);
         vec3 soil = mix(earth, earth * (1.10 + 0.5 * s.x), s.y * step(0.80, s.x));
         soil *= 1.0 - 0.10 * smoothstep(0.55, 0.60, noise(p.xz * 24.0 + 40.0));
         c = mix(c, soil, e);
         float m = u_grow.z * 1.05 - v_c.g - (grain - 0.5) * 0.10;
-        vec3 moss = mix(vec3(0.20, 0.50, 0.33), vec3(0.45, 0.72, 0.36), smoothstep(0.3, 0.75, soft * 0.6 + grain * 0.4));
+        vec3 moss = mix(vec3(0.36, 0.48, 0.28), vec3(0.60, 0.68, 0.38), smoothstep(0.3, 0.75, soft * 0.6 + grain * 0.4));
         moss = strain(moss, u_grow2.w);
         moss = mix(moss, vec3(0.62, 0.54, 0.32), u_water.w);
         c = mix(c, c * 0.62, smoothstep(-0.05, 0.0, m) * e);
         c = mix(c, moss, smoothstep(0.0, 0.02, m) * e);
+        // The roofs of shallow tunnels, and the mouths where worms come up.
+        float open = texture2D(furrows, p.xz * 0.5 + 0.5).r;
+        vec3 cut = mix(earth * 0.52, vec3(0.42, 0.62, 0.62), smoothstep(0.45, 0.75, u_soil.y) * smoothstep(0.50, 0.70, open));
+        c = mix(c, earth * 1.18, smoothstep(0.10, 0.34, open) * e);
+        c = mix(c, cut, smoothstep(0.42, 0.56, open) * e);
     }
     c = lit(c, n, p, gloss);
     gl_FragColor = vec4(through_water(c, p, 1.0), 1.0);
@@ -340,27 +387,28 @@ varying vec3 v_p; varying vec3 v_n; varying vec4 v_c; varying vec4 v_k; varying 
 void main() {
     if (u_extra.x > 0.0) {
         if (v_c.a > 1.5) discard;
-        vec3 ink = mix(INK, vec3(0.42, 0.10, 0.17), step(v_k.y, 0.5) * 0.75);
-        gl_FragColor = vec4(through_water(ink, v_p, 0.5), 1.0);
+        vec3 ink = mix(INK, vec3(0.42, 0.13, 0.09), step(v_k.y, 0.5) * 0.7);
+        gl_FragColor = vec4(through_water(ink * page(), v_p, 0.5), 1.0);
         return;
     }
     vec3 n = normalize(v_n);
     vec3 base = v_c.rgb;
-    bool eye = fract(v_c.a) > 0.1;
-    if (eye && v_e > 1.02 - 0.80 * v_k.w) {
-        // Eyelids come down, with a dark line where they meet.
-        vec3 lid = v_k.y < 0.5 ? vec3(0.98, 0.42, 0.34) : v_k.y < 1.5 ? vec3(0.17, 0.45, 0.50) : v_k.y < 3.2 ? vec3(0.85, 0.40, 0.33) : vec3(0.86, 0.52, 0.50);
-        base = mix(lid, INK, smoothstep(0.13, 0.07, v_e - (1.02 - 0.80 * v_k.w)));
-    } else if (eye && v_k.w > 0.9) base = vec3(0.90, 0.36, 0.32) * (v_k.y > 0.5 && v_k.y < 1.5 ? vec3(0.2, 1.1, 1.4) : vec3(1.0));
+    bool eye = v_c.a > 1.5 && v_c.a < 2.5 && v_k.y < 1.5;
     if (!eye) base = strain(base, v_k.y > 3.2 ? (v_k.y - 4.0) * 2.0 : v_k.y > 1.5 ? (v_k.y - 2.5) * 2.0 : v_k.z);
+    lines = 0.75;
     base = mix(base, vec3(0.86, 0.80, 0.74), v_k.x * 0.7);
-    vec3 c = lit(base, n, v_p, v_c.a > 0.5 ? 0.7 : 0.35);
+    vec3 c = lit(base, n, v_p, eye ? 0.9 : v_c.a > 1.5 ? 0.7 : 0.35);
     if (v_k.y < 0.5) {
-        // Krill are faintly clear, so light wraps through them.
+        // Krill are faintly clear, so light shows through their edges.
         float rim = 1.0 - max(dot(n, u_view.xyz), 0.0);
-        c += base * (0.16 + 0.14 * u_sky.a + 0.25 * rim * rim);
+        c += base * page() * (0.05 + 0.20 * rim * rim);
+    } else if (v_c.a > 2.5) {
+        c = mix(base * 0.8 * page(), vec3(1.0, 0.98, 0.58), v_k.z);
+    } else if (v_c.a > 1.5 && v_k.y < 3.2 && base.g > 0.5) {
+        // Clear wings, veined.
+        c = mix(c, PAPER * page(), 0.35);
+        c = mix(c, INK * page(), 0.35 * smoothstep(0.16, 0.05, abs(fract(v_e * 1.0 + dot(v_p, u_right.xyz) * 260.0) - 0.5)));
     }
-    if (v_c.a > 1.5 && v_k.y > 1.5 && !eye) c = v_c.a > 2.5 ? mix(base * 0.7, vec3(1.0, 1.0, 0.62), v_k.z) : mix(c, vec3(0.85, 0.97, 1.0), 0.45);
     gl_FragColor = vec4(through_water(c, v_p, 0.42), 1.0);
 }"#)
 }
@@ -373,50 +421,77 @@ varying vec2 q;
 void main() { q = in_corner / u_cam.zw + u_cam.xy; gl_Position = vec4(in_corner, 0.0, 1.0); }"#)
 }
 
-/// The room: a wall, a passing sun or moon, and a round wooden table.
+/// The page: laid paper with a plate mark, and a landscape in the season's
+/// colours behind the globe.
 pub fn room_frag() -> String {
     format!("{COMMON}{}", r#"
 varying vec2 q;
+// A line of hills with woods along the top.
+float ridge(float x, float k) {
+    return 0.16 * (noise(vec2(x * 0.9 + k * 7.0, k)) - 0.5) + 0.05 * noise(vec2(x * 3.1 + k, 4.0));
+}
 void main() {
-    float day = u_lamp.w;
-    vec3 tint = vec3(0.20, 0.44, 0.40) * u_season.x + vec3(0.14, 0.44, 0.52) * u_season.y
-              + vec3(0.40, 0.31, 0.34) * u_season.z + vec3(0.26, 0.38, 0.54) * u_season.w;
-    float h = q.y * 0.42 + 0.5;
-    vec3 wall = mix(tint * 0.42, tint * 0.92, smoothstep(-0.1, 1.0, h));
-    vec3 c = wall * (0.30 + 0.70 * day);
-    // Big soft circles of light, like a window out of focus.
-    for (int i = 0; i < 7; i++) {
-        float k = float(i);
-        vec2 at = vec2(hash(vec2(k, 1.0)) * 4.4 - 2.2, hash(vec2(k, 7.0)) * 1.7 - 0.35);
-        at += 0.05 * vec2(sin(u_gnd.w * 0.11 + k), cos(u_gnd.w * 0.13 + k * 2.0));
-        float r = 0.16 + 0.22 * hash(vec2(k, 3.0)), d = length(q - at);
-        c += tint * 0.16 * smoothstep(r, r - 0.05, d) * (0.6 + 0.4 * smoothstep(r - 0.12, r - 0.02, d)) * (0.35 + 0.65 * day);
-    }
-    // Sun by day, moon by night.
-    float sun = length(q - u_extra.xy);
-    vec3 disc = mix(vec3(0.80, 0.88, 1.0), vec3(1.0, 0.86, 0.56), u_extra.z);
-    c = mix(c, disc, 0.24 * smoothstep(0.75, 0.10, sun) + 0.70 * smoothstep(0.170 + u_view.w, 0.170 - u_view.w, sun));
+    vec2 at = (q - u_cam.xy) * u_cam.zw;          // -1 to 1 over the window
+    float px = u_view.w, g = gap();
+    vec2 fc = gl_FragCoord.xy;
+    float fibre = noise(fc * vec2(0.9, 0.16)) * 0.5 + noise(fc * 0.45) * 0.5;
+    vec3 c = PAPER * (0.965 + 0.05 * fibre);
+    // Age: brown edges, and foxing here and there.
+    c = mix(c, vec3(0.80, 0.69, 0.50), 0.38 * smoothstep(0.55, 1.25, length(at * vec2(0.85, 0.95)) + 0.22 * noise(at * 3.0)));
+    c = mix(c, vec3(0.74, 0.57, 0.36), 0.40 * smoothstep(0.86, 0.95, noise(q * 34.0 + 31.0)) * smoothstep(0.45, 0.75, noise(q * 3.0 + 11.0)));
 
-    vec2 t = (q - vec2(0.0, -0.93)) * vec2(1.0, 2.0);
-    float r = length(t), px = u_view.w;
-    float lip = length((q - vec2(0.0, -0.99)) * vec2(1.0, 2.0));
-    vec3 wood = mix(vec3(0.58, 0.33, 0.28), vec3(0.78, 0.49, 0.36), noise(vec2(t.x * 1.6 + noise(t * 2.0), t.y * 13.0)));
-    float plank = abs(fract(t.y * 1.9 + 0.5) - 0.5);
-    wood *= 0.80 + 0.20 * smoothstep(0.012, 0.034, plank);
-    // Lamplight pools under the globe, around its shadow.
-    float pool = exp(-r * r * 0.75);
-    vec3 lightc = (u_sky.rgb * 0.75 + u_lamp.rgb * u_light.w * (0.25 + 0.75 * pool));
-    wood *= lightc;
-    wood *= 1.0 - 0.62 * exp(-pow(max(length((t - vec2(0.10, -0.10)) * vec2(1.0, 1.0)) - 0.52, 0.0) * 5.5, 2.0));
-    vec3 ink = vec3(0.05, 0.07, 0.13);
-    float T = 1.50;
-    c = mix(c, c * 0.45, 0.8 * smoothstep(T + 0.30, T, length((q - vec2(0.0, -1.10)) * vec2(1.0, 2.0))));
-    c = mix(c, ink, smoothstep(T + 0.007 + px, T + 0.007 - px, lip));
-    c = mix(c, wood * 0.48, smoothstep(T + px, T - px, lip));
-    c = mix(c, ink, smoothstep(T + 0.003 + px, T + 0.003 - px, r));
-    c = mix(c, wood * 1.25, smoothstep(T - 0.006 + px, T - 0.006 - px, r));
-    c = mix(c, wood, smoothstep(T - 0.03 + px, T - 0.03 - px, r));
-    c += (hash(gl_FragCoord.xy) - 0.5) / 255.0;
+    // The sun with its rays by day, the moon by night.
+    vec2 o = q - u_extra.xy;
+    float sun = length(o), R = 0.125, an = atan(o.y, o.x);
+    float ray = strokes(an * 11.459, 0.30 * (1.0 - smoothstep(R, R + 0.34 + 0.10 * sin(an * 24.0), sun))) * step(R + 0.018, sun) * u_extra.z;
+    vec3 disc = mix(vec3(0.93, 0.91, 0.84), vec3(0.93, 0.74, 0.36), u_extra.z);
+    c = mix(c, disc, 0.34 * u_extra.z * smoothstep(0.60, 0.10, sun));
+    c = mix(c, INK, ray * 0.45);
+    c = mix(c, disc, smoothstep(R + px, R - px, sun));
+    float crater = u_extra.z > 0.5 ? 0.0 : smoothstep(0.55, 0.62, noise(o * 26.0 + 3.0));
+    c = mix(c, vec3(0.74, 0.72, 0.66), 0.55 * crater * step(sun, R));
+    c = mix(c, INK, 0.75 * smoothstep(px * 1.6, px * 0.5, abs(sun - R)));
+
+    // Hills, washed in the season's colours and fading into the page.
+    vec3 near = vec3(0.60, 0.70, 0.40) * u_season.x + vec3(0.56, 0.62, 0.30) * u_season.y
+              + vec3(0.76, 0.52, 0.28) * u_season.z + vec3(0.90, 0.90, 0.88) * u_season.w;
+    vec3 far = mix(near, vec3(0.62, 0.70, 0.72), 0.55);
+    float edge = smoothstep(2.6, 1.0, abs(q.x));
+    for (int i = 0; i < 3; i++) {
+        float k = float(i), x = q.x + k * 3.0;
+        float y = -0.16 - k * 0.17 + ridge(x, k + 1.0);
+        float wood = 0.034 * (1.0 - 0.45 * u_season.w) * smoothstep(0.42, 0.62, noise(vec2(x * 1.7, k + 9.0)));
+        float top = y + wood * (0.55 + 0.75 * abs(sin(x * 17.0 + 2.0 * noise(vec2(x * 5.0, k)))));
+        float in_hill = smoothstep(px, -px, q.y - top);
+        vec3 wash = mix(far, near, k * 0.5);
+        wash = mix(wash, vec3(0.93, 0.66, 0.66), 0.42 * u_season.x * step(y, q.y) * step(0.5, noise(q * 60.0)));
+        float fade = smoothstep(-0.80, 0.0, q.y - top);
+        c = mix(c, mix(c, wash, (0.30 + 0.45 * fade) * edge), in_hill);
+        // Woods are drawn darker, and slopes with long lines.
+        float trees = step(y, q.y) * in_hill;
+        c = mix(c, wash * 0.72, trees * 0.6 * edge * (1.0 - 0.6 * u_season.w));
+        float slope = strokes((q.y - y + 0.35 * ridge(x * 0.6, k + 5.0)) / g * 0.55, 0.26 * fade);
+        c = mix(c, INK, in_hill * edge * 0.30 * max(slope, trees * strokes((q.x + q.y * 0.4) / g, 0.42)));
+        c = mix(c, INK, 0.62 * edge * smoothstep(px * 1.5, px * 0.4, abs(q.y - top)));
+    }
+    // The ground under the stand, with the globe's shadow in level lines.
+    float r = length((q - vec2(0.12, -1.02)) * vec2(0.80, 3.4));
+    c = mix(c, mix(PAPER * 0.96, near, 0.22), 0.8 * smoothstep(1.35, 0.5, length((q - vec2(0.0, -1.05)) * vec2(0.75, 2.6))));
+    c = mix(c, c * 0.80, smoothstep(0.95, 0.35, r));
+    c = mix(c, INK, 0.60 * strokes(q.y / g + 0.25 * noise(q * 14.0), 0.60 * smoothstep(1.0, 0.30, r)));
+    c *= page();
+
+    // Stars come out with the moon.
+    vec2 s = floor(q * 13.0), f = fract(q * 13.0) - 0.5;
+    float star = step(0.86, hash(s + 3.0)) * step(0.10, q.y) * step(R + 0.05, sun);
+    c += star * (1.0 - u_lamp.w) * 0.45 * smoothstep(0.10, 0.0, length(f + 0.3 * vec2(hash(s) - 0.5, hash(s + 9.0) - 0.5))) * vec3(1.0, 0.95, 0.8);
+
+    // The plate mark: a thick rule and a thin one.
+    vec2 m = (1.0 - abs(at)) / u_cam.zw;
+    float in_from = min(m.x, m.y), unit = 1.0 / u_cam.w / 225.0;
+    float rule = smoothstep(px, 0.0, abs(in_from - unit * 4.0) - unit * 0.55);
+    rule = max(rule, 0.8 * smoothstep(px, 0.0, abs(in_from - unit * 6.6) - unit * 0.18));
+    c = mix(c, INK * page(), rule * 0.8);
     gl_FragColor = vec4(c, 1.0);
 }"#)
 }
@@ -447,32 +522,30 @@ float arc(vec2 p, float a, float w, float r) {
 void main() {
     float r = length(q), px = u_view.w;
     if (r > 1.03) discard;
-    float day = u_lamp.w, inside = smoothstep(1.0 + px, 1.0 - px, r);
+    float inside = smoothstep(1.0 + px, 1.0 - px, r), g = gap();
     if (u_extra.x < 0.5) {
-        // Air inside the globe, bright under the lamp.
-        vec3 air = mix(vec3(0.07, 0.13, 0.26), vec3(0.42, 0.76, 0.76), day);
-        air *= 0.72 + 0.40 * smoothstep(1.1, 0.0, length(q - vec2(0.0, 0.55)));
-        gl_FragColor = vec4(air, 0.86 * inside);
+        // Air inside the globe: a breath of cool wash over the page.
+        vec3 air = mix(vec3(0.84, 0.88, 0.83), PAPER, smoothstep(1.1, 0.1, length(q - vec2(0.0, 0.45)))) * page();
+        gl_FragColor = vec4(air, 0.80 * inside);
         return;
     }
-    vec3 white = mix(vec3(0.62, 0.76, 0.95), vec3(1.0), day);
-    vec3 c = white;
-    float a = 0.0;
-    // Glow towards the rim, strongest at the upper left.
-    float edge = smoothstep(0.80, 1.0, r);
+    vec3 white = vec3(1.0, 0.99, 0.95) * mix(0.62, 1.0, u_lamp.w);
+    float edge = smoothstep(0.84, 1.0, r);
     float lean = dot(q / max(r, 0.01), normalize(vec2(-0.7, 0.7))) * 0.5 + 0.5;
-    a = edge * edge * (0.16 + 0.34 * lean) + 0.03;
-    float w = 0.030;
-    float s = arc(q, 2.50, 0.30, 0.865) - w;
-    s = min(s, arc(q, 2.02, 0.03, 0.865) - w);
-    float s2 = min(arc(q, 2.46, 0.16, 0.765) - 0.013, arc(q, -0.62, 0.26, 0.925) - 0.011);
-    a = max(a, 0.62 * smoothstep(px, -px, s) * (0.45 + 0.55 * day));
-    a = max(a, 0.34 * smoothstep(px, -px, s2) * (0.45 + 0.55 * day));
-    // A pale bevel, then the drawn outline.
-    float line = max(0.0036, px);
-    a = max(a, 0.75 * smoothstep(1.0 - line * 2.6, 1.0 - line * 2.0, r));
-    float ink = smoothstep(1.0 - line - px, 1.0 - line + px, r);
-    c = mix(c, vec3(0.055, 0.085, 0.15), ink);
+    float a = edge * edge * 0.30 * lean + 0.015;
+    // Reflections of a tall window, left as bare paper.
+    float s = min(arc(q, 2.50, 0.30, 0.875) - 0.022, arc(q, 2.02, 0.03, 0.875) - 0.022);
+    float s2 = min(arc(q, 2.46, 0.16, 0.800) - 0.009, arc(q, -0.62, 0.26, 0.935) - 0.008);
+    a = max(a, 0.50 * smoothstep(px, -px, s));
+    a = max(a, 0.30 * smoothstep(px, -px, s2));
+    // Short strokes turn the glass away from the light, then the outline.
+    float an = atan(q.y, q.x);
+    float turn = smoothstep(0.62, 0.10, lean) * smoothstep(0.925 + 0.03 * noise(vec2(an * 9.0, 2.0)), 1.0, r);
+    float ink = 0.42 * strokes(an / 6.2831853 * floor(6.2831853 / g / 1.2) + (1.0 - r) * 5.0, 0.55 * turn);
+    float line = max(0.0032, px * 0.9);
+    ink = max(ink, smoothstep(1.0 - line - px, 1.0 - line + px, r));
+    ink = max(ink, 0.45 * smoothstep(px, 0.0, abs(r - 0.986) - 0.0006));
+    vec3 c = mix(white, INK * page(), ink);
     a = max(a, ink) * smoothstep(1.0 + line * 0.3 + px, 1.0 + line * 0.3 - px, r);
     gl_FragColor = vec4(c, a);
 }"#)
@@ -500,21 +573,21 @@ void main() {
     float t = u_gnd.w, R = sqrt(1.0 - u_water.x * u_water.x), r = length(v_p.xz);
     if (r > R - 0.004) discard;
     vec2 p = v_p.xz;
-    vec3 bright = mix(vec3(0.26, 0.38, 0.58), vec3(1.0), u_lamp.w);
     float wob = noise(p * 8.0 + t * 0.25) - 0.5;
-    vec3 c = mix(vec3(0.46, 0.90, 0.86), vec3(0.62, 0.78, 0.30), u_water.y);
-    float a = 0.13 + 0.30 * u_water.y * smoothstep(0.35, 0.65, noise(p * 5.0 + vec2(t * 0.04, 0.0)));
+    vec3 c = mix(vec3(0.62, 0.80, 0.74), vec3(0.62, 0.66, 0.32), u_water.y);
+    float a = 0.20 + 0.30 * u_water.y * smoothstep(0.35, 0.65, noise(p * 5.0 + vec2(t * 0.04, 0.0)));
     // Broad lazy bands of reflected lamp.
     vec2 w = p + 0.05 * vec2(sin(p.y * 11.0 + t * 0.7), cos(p.x * 9.0 - t * 0.5));
     float g = noise(vec2(dot(w, vec2(0.9, 0.4)) * 4.0 + t * 0.12, dot(w, vec2(-0.4, 0.9)) * 13.0 - t * 0.2));
     a += 0.26 * smoothstep(0.71, 0.75, g);
     a += 0.07 * smoothstep(0.50, 0.70, g);
-    // Rings from bubbles, drops and taps.
+    // Rings from bubbles, drops and taps, drawn in ink.
+    float ink = 0.0;
     for (int i = 0; i < 8; i++) {
         vec4 k = u_ripples[i];
         float d = length(p - k.xy) - k.z * 0.16;
-        float th = 0.0026 + u_view.w * 0.8;
-        a += k.w * 0.75 * (smoothstep(th, th * 0.4, abs(d)) + 0.55 * smoothstep(th, th * 0.4, abs(d + 0.030 + 0.01 * k.z)));
+        float th = 0.0012 + u_view.w * 0.9;
+        ink += k.w * 0.75 * (smoothstep(th, th * 0.4, abs(d)) + 0.55 * smoothstep(th, th * 0.4, abs(d + 0.030 + 0.01 * k.z)));
     }
     // Foam laps the bank and the stones.
     float depth = u_water.x - v_c.r;
@@ -527,10 +600,17 @@ void main() {
     // The waterline where it meets the glass.
     float brim = smoothstep(R - 0.0095 - u_view.w, R - 0.0080, r);
     a = max(a, brim * 0.9);
+    ink = max(ink, 0.65 * smoothstep(u_view.w * 1.4, 0.0, abs(r - (R - 0.0105))));
+    ink = max(ink, 0.40 * smoothstep(0.0018, 0.0004, abs(depth - lap - 0.004)));
+    // Level strokes, as an engraver would rule still water.
+    float calm = dot(v_p, u_up.xyz) / gap() * 0.8 + 0.4 * noise(p * 9.0 + t * 0.1);
+    ink = max(ink, 0.26 * strokes(calm, 0.34 * smoothstep(0.50, 0.75, noise(vec2(dot(p, u_right.xz) * 5.0, dot(p, u_up.xz) * 16.0) + t * 0.05))));
+    a = max(a, ink);
     // There is no waterline where earth fills the glass.
     a *= smoothstep(-0.022, -0.008, depth);
-    c = mix(c, vec3(0.93, 1.0, 0.98), smoothstep(0.2, 0.7, a));
-    gl_FragColor = vec4(c * bright, min(a, 1.0));
+    c = mix(c, vec3(0.95, 0.95, 0.89), smoothstep(0.26, 0.7, a));
+    c = mix(c, vec3(0.14, 0.22, 0.23), min(ink / max(a, 0.01), 1.0));
+    gl_FragColor = vec4(c * page(), min(a, 1.0));
 }"#)
 }
 
@@ -550,8 +630,8 @@ void main() {
     vec3 p = i_pos.xyz;
     v_c = i_color;
     float up = (u_water.x - p.y) / u_view.y;
-    if (up > 0.0 && dot(p, p) < 1.0) v_c.rgb = mix(v_c.rgb, vec3(0.10, 0.46, 0.55), (1.0 - exp(-up * 1.3)) * (1.0 - i_shape.w) * 0.8);
-    v_c.rgb *= mix(0.30 + 0.70 * u_lamp.w, 1.0, i_shape.w);
+    if (up > 0.0 && dot(p, p) < 1.0) v_c.rgb = mix(v_c.rgb, vec3(0.34, 0.54, 0.54), (1.0 - exp(-up * 1.0)) * (1.0 - i_shape.w) * 0.6);
+    v_c.rgb *= mix(page(), vec3(1.0), i_shape.w);
     v_s = vec3(i_shape.x, i_shape.w, u_view.w / max(i_pos.w, 1e-5));
     gl_Position = u_vp * vec4(p + u_right.xyz * o.x + u_up.xyz * o.y, 1.0);
 }"#)
@@ -570,6 +650,7 @@ void main() {
         c *= 1.0 - 0.35 * smoothstep(0.55, 1.0, r);
     } else if (k < 2.5) {                       // bubble
         a = smoothstep(1.0, 1.0 - e * 2.0, r) * (0.16 + 0.80 * smoothstep(0.76, 0.94, r));
+        c = mix(c, vec3(0.16, 0.24, 0.25), smoothstep(0.80, 0.92, r) * 0.8);
         a = max(a, 0.95 * smoothstep(0.27 + e, 0.27 - e, length((q - vec2(-0.36, 0.40)) * vec2(1.0, 1.3))));
         a = max(a, 0.6 * smoothstep(0.13 + e, 0.13 - e, length(q - vec2(0.40, -0.38))));
     } else if (k < 3.5) {                       // leaf or petal
@@ -599,6 +680,17 @@ void main() {
     } else if (k < 8.5) {                       // puff of mist
         float n = noise(q * 2.2 + v_c.rg * 9.0) * 0.5 + noise(q * 4.7) * 0.25;
         a = smoothstep(1.0, 0.1, r + n * 0.6);
+    } else if (k > 11.5) {                      // a little rain cloud
+        float d = min(length(q - vec2(-0.42, 0.10)) - 0.40, length(q - vec2(0.10, 0.26)) - 0.50);
+        d = min(d, min(length(q - vec2(0.52, 0.06)) - 0.36, max(abs(q.x) - 0.60, abs(q.y + 0.10) - 0.20)));
+        a = smoothstep(e, -e, d);
+        c = mix(c, INK, 0.85 * smoothstep(-0.16, -0.06, d));
+        a = max(a, step(q.y, -0.42) * step(-0.95, q.y) * smoothstep(0.22, 0.10, abs(fract(q.x * 2.2 + q.y * 0.6) - 0.5)) * step(abs(q.x), 0.62));
+    } else if (k > 10.5) {                      // a heart
+        vec2 p = vec2(abs(q.x), q.y + 0.22);
+        float d = p.x + p.y > 1.0 ? length(p - vec2(0.25, 0.75)) - 0.3536 : min(length(p - vec2(0.0, 1.0)), length(p - 0.5 * max(p.x + p.y, 0.0))) * sign(p.x - p.y);
+        a = smoothstep(e, -e, d);
+        c = mix(c, INK, 0.6 * smoothstep(-0.13, -0.03, d));
     } else if (k > 9.5) {                       // a drowsy z
         vec2 p = vec2(q.x, abs(q.y) - 0.62);
         float d = max(abs(p.x) - 0.58, abs(p.y));
@@ -647,6 +739,12 @@ void main() {
         float y = (p.y - v_r.y) / max(v_r.w, 1.0);
         c.rgb *= 1.0 + v_s.w * (0.5 - y);
         if (v_s.y > 0.0) c = mix(c, v_l, clamp(d + v_s.y + 0.5, 0.0, 1.0));
+    }
+    if (v_s.z < 0.5 && v_r.z > 60.0) {
+        vec2 g = floor(p * 0.7);
+        g = fract(g * vec2(0.1234, 0.4562));
+        g += dot(g, g + 45.32);
+        c.rgb *= 0.985 + 0.03 * fract(g.x * g.y);
     }
     float a = c.a * clamp(0.5 - d, 0.0, 1.0);
     gl_FragColor = vec4(c.rgb * a, a);

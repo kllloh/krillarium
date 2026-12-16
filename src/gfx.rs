@@ -1,5 +1,6 @@
 //! The graphics card side: uploads the models and draws a frame in layers.
 
+use crate::burrows::{Burrows, GLASS_H, GLASS_W, TOP};
 use crate::land::Land;
 use crate::models::{self, Mesh, Vert};
 use crate::shaders;
@@ -63,6 +64,7 @@ struct Uniforms {
     grow2: Vec4,
     cam: Vec4,
     extra: Vec4,
+    soil: Vec4,
     ripples: [Vec4; 8],
     flies: [Vec4; 6],
 }
@@ -71,7 +73,7 @@ fn meta(images: &[&str]) -> ShaderMeta {
     use UniformType::{Float4 as F, Mat4 as M};
     let u = UniformDesc::new;
     let mut uniforms = vec![u("u_vp", M), u("u_lvp", M)];
-    for n in ["u_light", "u_lamp", "u_sky", "u_gnd", "u_view", "u_right", "u_up", "u_water", "u_season", "u_grow", "u_grow2", "u_cam", "u_extra"] {
+    for n in ["u_light", "u_lamp", "u_sky", "u_gnd", "u_view", "u_right", "u_up", "u_water", "u_season", "u_grow", "u_grow2", "u_cam", "u_extra", "u_soil"] {
         uniforms.push(u(n, F));
     }
     uniforms.push(u("u_ripples", F).array(8));
@@ -103,6 +105,9 @@ pub enum Look {
     Beam,
     /// A drowsy letter z.
     Zed,
+    Heart,
+    /// For animals in low spirits.
+    Cloud,
 }
 
 #[repr(C)]
@@ -141,6 +146,8 @@ pub struct Frame {
     /// Brightness of the lamp, 0 to 1.
     pub glow: f32,
     pub level: f32,
+    /// How high water stands in the tunnels, and how wet the soil is.
+    pub soil: (f32, f32),
     pub bloom: f32,
     pub rot: f32,
     pub wilt: f32,
@@ -198,6 +205,9 @@ pub struct Gfx {
     shape: Pipeline,
     shadow_pass: RenderPass,
     shadow_map: TextureId,
+    /// Tunnels at the glass and over the ground, which change they show, and when.
+    tunnels: [TextureId; 2],
+    dug: (u32, f32),
     square: Model,
     creatures: [(Model, BufferId); 4],
     sparks: [BufferId; 4],
@@ -260,7 +270,7 @@ impl Gfx {
 
         let solid_v = shaders::solid_vert();
         let solid = build(&solid_v, &shaders::solid_frag(), SHADE, &[per_vertex.clone()], &model, &[thick, hull])?;
-        let land = build(&solid_v, &shaders::land_frag(), SHADE, &[per_vertex.clone()], &model, &[thick])?;
+        let land = build(&solid_v, &shaders::land_frag(), &["shadow", "burrows", "furrows"], &[per_vertex.clone()], &model, &[thick])?;
         let shade = build(&shaders::shadow_vert(), shaders::SHADOW_FRAG, &[], &[per_vertex.clone()], &model, &[thick])?;
         let water = build(&shaders::water_vert(), &shaders::water_frag(), &[], &[per_vertex.clone()], &model, &[sheet])?;
         let attrs: Vec<_> = model.iter().cloned().chain(each(&["i_pos", "i_dir", "i_tint"])).collect();
@@ -294,6 +304,11 @@ impl Gfx {
         let depth = target(ctx, TextureFormat::Depth);
         let shadow_pass = ctx.new_render_pass(shadow_map, Some(depth));
 
+        let tunnels = [(GLASS_W, GLASS_H, TextureWrap::Repeat), (TOP, TOP, TextureWrap::Clamp)].map(|(w, h, wrap)| {
+            let soft = FilterMode::Linear;
+            ctx.new_texture_from_data_and_format(&vec![0; w * h * 4], TextureParams { width: w as u32, height: h as u32, wrap, min_filter: soft, mag_filter: soft, ..Default::default() })
+        });
+
         let square = Model {
             vb: ctx.new_buffer(BufferType::VertexBuffer, BufferUsage::Immutable, BufferSource::slice(&models::SQUARE)),
             ib: ctx.new_buffer(BufferType::IndexBuffer, BufferUsage::Immutable, BufferSource::slice(&models::SQUARE_INDEX)),
@@ -318,6 +333,8 @@ impl Gfx {
             shape: shape[0],
             shadow_pass,
             shadow_map,
+            tunnels,
+            dug: (0, -9.0),
             square,
             creatures,
             sparks,
@@ -396,8 +413,16 @@ impl Gfx {
     }
 
     /// `window` is in real pixels. `detail` below 1 draws fewer of them.
-    pub fn draw(&mut self, ctx: &mut dyn RenderingBackend, land: &Land, f: &Frame, window: (f32, f32), detail: f32) {
+    pub fn draw(&mut self, ctx: &mut dyn RenderingBackend, land: &Land, burrows: &Burrows, f: &Frame, window: (f32, f32), detail: f32) {
         self.settle(ctx, land);
+        // Digging is slow, so a few pictures of it a second are plenty.
+        if self.dug.0 != burrows.rev && (f.time - self.dug.1).abs() > 0.2 {
+            self.dug = (burrows.rev, f.time);
+            for (t, sheet) in self.tunnels.iter().zip([&burrows.glass, &burrows.top]) {
+                let wide: Vec<u8> = sheet.iter().flat_map(|v| [*v, *v, *v, 255]).collect();
+                ctx.texture_update(*t, &wide);
+            }
+        }
         let pass = if detail < 0.99 {
             Some(self.canvas(ctx, (((window.0 * detail) as u32).max(16), ((window.1 * detail) as u32).max(16))))
         } else {
@@ -449,6 +474,7 @@ impl Gfx {
             grow2: vec4(f.weeds_shown, f.shrooms, f.strains[0], f.strains[1]),
             cam: vec4(cx, cy, zx, zy),
             extra: Vec4::ZERO,
+            soil: vec4(f.soil.0, f.soil.1, 0.0, 0.0),
             ripples,
             flies,
         };
@@ -494,7 +520,7 @@ impl Gfx {
         }
         ctx.end_render_pass();
 
-        let clear = PassAction::clear_color(0.04, 0.07, 0.12, 1.0);
+        let clear = PassAction::clear_color(0.94, 0.90, 0.79, 1.0);
         match pass {
             Some(p) => ctx.begin_pass(Some(p), clear),
             None => ctx.begin_default_pass(clear),
@@ -509,9 +535,9 @@ impl Gfx {
         model(ctx, &self.square, &[]);
 
         // Solid things, each with a drawn line round it.
-        let line = (pixel * 0.85).clamp(0.0010, 0.0034);
+        let line = (pixel * 0.80).clamp(0.0007, 0.0028);
         set(ctx, &self.land, &u);
-        model(ctx, &w.land, &shadow);
+        model(ctx, &w.land, &[self.shadow_map, self.tunnels[0], self.tunnels[1]]);
         set(ctx, &self.solid, &u);
         model(ctx, &w.props, &shadow);
         for m in &w.flora {

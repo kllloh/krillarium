@@ -3,6 +3,9 @@
 
 use crate::genes::{Genes, Kind};
 use crate::scene::Scene;
+use crate::shop::Item;
+use crate::species;
+use crate::temper::{Nature, Temper};
 use crate::sim::{ramp, BugKind, Plant, Sim, BUG_LAYS, KRILL_LAYS};
 use macroquad::math::Vec2;
 
@@ -88,8 +91,22 @@ struct Body {
     /// When it rises and goes to bed, and the time now.
     hours: (f64, f64),
     now: f64,
+    temper: Temper,
 }
 impl Body {
+    /// What its spirits are like, when they are worth a mention.
+    fn feeling(&self) -> Option<(&'static str, bool)> {
+        let nature = Nature::of(self.lifespan);
+        let t = &self.temper;
+        match () {
+            _ if self.asleep => None,
+            _ if t.buzz > 0.35 => Some(("Full of ginger, and racing about.", true)),
+            _ if t.buzz < -0.35 => Some(("Soothed by camomile, and ready for a nap.", true)),
+            _ if t.mood > 0.80 => Some((nature.bliss(), true)),
+            _ if t.mood < 0.37 => Some(("In low spirits. A treat would cheer it up.", false)),
+            _ => None,
+        }
+    }
     fn old(&self) -> bool {
         self.age > self.lifespan * 0.85
     }
@@ -113,7 +130,11 @@ impl Body {
             _ => "Ready".into(),
         };
         let days = self.age as i32;
+        let nature = Nature::of(self.lifespan);
         vec![
+            row("Mood", self.temper.word(nature).into(), self.temper.mood, self.temper.mood > 0.37),
+            row("Nature", nature.word().into(), 0.0, true),
+            row("Loves", nature.loves().name().into(), 0.0, true),
             share("Health", self.health.max(0.0), 0.5),
             share("Fed", self.fed, 0.34),
             share("Size", self.size.min(1.0), 0.0),
@@ -161,6 +182,7 @@ pub fn card(sim: &Sim, scene: &Scene, s: Subject) -> Option<Card> {
                 asleep: k.sleep > 0.5,
                 hours: sim.hours_of(false, id),
                 now: sim.day.fract() * 24.0,
+                temper: k.temper,
             };
             let trouble = match () {
                 _ if sim.krill_harm(&k.genes).0 > 0.05 => Some("Gasping. The pond needs more oxygen."),
@@ -180,7 +202,7 @@ pub fn card(sim: &Sim, scene: &Scene, s: Subject) -> Option<Card> {
                 _ if k.rest > 0.0 => "Full grown, resting between broods.",
                 _ => "Ready to lay eggs.",
             };
-            Card { title: name(id), kind: "Krill", sub: format!("Krill, {}", body.stage("hatchling")), rows: [body.rows(), heritage(Kind::Krill, &k.genes)].concat(), line: trouble.unwrap_or(calm), happy: trouble.is_none() }
+            Card { title: name(id), kind: "Krill", sub: format!("Krill, {}", body.stage("hatchling")), rows: [body.rows(), heritage(Kind::Krill, &k.genes)].concat(), line: trouble.unwrap_or(body.feeling().map_or(calm, |f| f.0)), happy: trouble.is_none() && body.feeling().is_none_or(|f| f.1) }
         }
         Subject::Bug(id) => {
             let b = sim.bugs.iter().find(|b| b.lifespan == id)?;
@@ -198,6 +220,7 @@ pub fn card(sim: &Sim, scene: &Scene, s: Subject) -> Option<Card> {
                 asleep: b.sleep > 0.5,
                 hours: sim.hours_of(b.kind == BugKind::Firefly, id),
                 now: sim.day.fract() * 24.0,
+                temper: b.temper,
             };
             let [cold, hot, wet, dry] = sim.bug_harm(b.kind, &b.genes);
             let trouble = match () {
@@ -211,9 +234,11 @@ pub fn card(sim: &Sim, scene: &Scene, s: Subject) -> Option<Card> {
             };
             let calm = match () {
                 _ if worm && body.asleep => "Asleep in its burrow until morning.",
+                _ if scene.at_home(b) => if beetle { "Asleep in the castle until morning." } else { "Asleep in the castle until dusk." },
                 _ if body.asleep => if beetle { "Asleep by a fern until morning." } else { "Asleep on a fern until dusk." },
                 _ if b.sleep < -0.1 => "Startled awake!",
                 _ if b.sleep > 0.02 => "Yawning, and off to bed.",
+                _ if worm && wet > 0.0 => "Its tunnels are filling with water.",
                 _ if body.old() => "Slowing down after a long life.",
                 _ if worm => "Tunnelling, and turning litter into good soil.",
                 _ if !beetle && scene.darkness() > 0.5 => "Glowing to find company.",
@@ -221,13 +246,16 @@ pub fn card(sim: &Sim, scene: &Scene, s: Subject) -> Option<Card> {
                 _ => "Sipping from the ferns.",
             };
             let kind = ["Beetle", "Firefly", "Worm"][b.kind as usize];
-            Card { title: name(id), kind, sub: format!("{kind}, {}", body.stage("young")), rows: [body.rows(), heritage(kin, &b.genes)].concat(), line: trouble.unwrap_or(calm), happy: trouble.is_none() }
+            Card { title: name(id), kind, sub: format!("{kind}, {}", body.stage("young")), rows: [body.rows(), heritage(kin, &b.genes)].concat(), line: trouble.unwrap_or(body.feeling().map_or(calm, |f| f.0)), happy: trouble.is_none() && body.feeling().is_none_or(|f| f.1) }
         }
         Subject::Fern(_) | Subject::Weed(_) | Subject::Moss(_) => {
-            let (kind, title, sub, name) = match s {
-                Subject::Fern(_) => (Plant::Fern, "Fern", "Grows on the bank", "Size"),
-                Subject::Weed(_) => (Plant::Weed, "Waterweed", "Grows in the pond", "Size"),
-                _ => (Plant::Moss, "Moss", "Carpets the bank", "Cover"),
+            let (kind, what, (title, sub), name) = match s {
+                Subject::Fern(i) => (Plant::Fern, "Fern", species::bank(scene.land.ferns[i].0).names(), "Size"),
+                Subject::Weed(i) => {
+                    let q = scene.land.weeds[i].0;
+                    (Plant::Weed, "Waterweed", species::pond(q, scene.land.base(q)).names(), "Size")
+                }
+                _ => (Plant::Moss, "Moss", ("Cushion moss", "Leucobryum glaucum"), "Cover"),
             };
             let g = sim.growth(kind);
             let night = sim.light_now < 0.02;
@@ -259,14 +287,14 @@ pub fn card(sim: &Sim, scene: &Scene, s: Subject) -> Option<Card> {
                 _ if net > 0.02 => "Growing, and giving off oxygen.",
                 _ => "Holding steady.",
             };
-            Card { title: title.into(), kind: title, sub: sub.into(), rows, line: trouble.unwrap_or(calm), happy: trouble.is_none() }
+            Card { title: title.into(), kind: what, sub: sub.into(), rows, line: trouble.unwrap_or(calm), happy: trouble.is_none() }
         }
         Subject::Shroom(_) => {
             let scarce = sim.litter < 1.5;
             Card {
-                title: "Mushroom".into(),
+                title: "Fly agaric".into(),
                 kind: "Mushroom",
-                sub: "Feeds on litter".into(),
+                sub: "Amanita muscaria".into(),
                 rows: vec![
                     share("Size", size, 0.0),
                     share("Litter", (sim.litter / 6.0).min(1.0), 0.25),
@@ -278,12 +306,14 @@ pub fn card(sim: &Sim, scene: &Scene, s: Subject) -> Option<Card> {
         }
         Subject::Decor(i) => {
             let info = scene.land.trinkets.get(i)?.item.info();
-            Card { title: info.name.into(), kind: info.name, sub: "Decoration".into(), rows: vec![], line: info.blurb, happy: true }
+            let lodgers = scene.lodgers(i, sim);
+            let rows = if scene.land.trinkets[i].item == Item::Castle { vec![row("Asleep", format!("{lodgers}"), lodgers as f64 / 12.0, true)] } else { vec![] };
+            Card { title: info.name.into(), kind: info.name, sub: "Curiosity".into(), rows, line: info.blurb, happy: true }
         }
-        Subject::Flower(_) => Card {
-            title: "Flower".into(),
+        Subject::Flower(i) => Card {
+            title: species::flower(scene.land.flowers[i].0).names().0.into(),
             kind: "Flower",
-            sub: "Blooms in the moss".into(),
+            sub: species::flower(scene.land.flowers[i].0).names().1.into(),
             rows: vec![
                 share("Open", size, 0.0),
                 share("Moss", (sim.moss / 20.0).min(1.0), 0.2),

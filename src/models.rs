@@ -1,6 +1,7 @@
 //! Builds every model from code. Positions are in globe radii, y up.
 
 use crate::land::{noise, Land, GLASS};
+use crate::species;
 use crate::sim::Rng;
 use macroquad::math::{vec2, vec3, Vec2, Vec3};
 use std::f32::consts::{PI, TAU};
@@ -8,6 +9,8 @@ use std::f32::consts::{PI, TAU};
 #[path = "decor.rs"]
 mod decor;
 pub use decor::decoration;
+#[path = "garden.rs"]
+mod garden;
 
 /// Which way a plant grows, as the shaders number them.
 pub const FERN: f32 = 1.0;
@@ -16,14 +19,18 @@ pub const MOSS: f32 = 3.0;
 pub const FLOWER: f32 = 4.0;
 pub const SHROOM: f32 = 5.0;
 pub const FALLEN: f32 = 6.0;
+/// Stands up out of the water.
+pub const REED: f32 = 7.0;
+/// Floats on it, so heights are measured from the surface.
+pub const LILY: f32 = 8.0;
 
 /// Surface finish, kept in the alpha of a colour.
 const LEAFY: f32 = 0.0;
 const PLAIN: f32 = 1.0;
 const SMOOTH: f32 = 2.0;
 const LAMP: f32 = 3.0;
-/// Added to the finish of eyes, which can close.
-const EYE: f32 = 0.25;
+/// Windows, which light up after dark.
+const WINDOW: f32 = 4.0;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -184,6 +191,9 @@ impl Mesh {
                 let mut p = part;
                 p.params[2] *= 0.5 + t * 0.5;
                 p.params[3] = s.abs();
+                if part.finish < 0.1 {
+                    p.finish = t * 0.45; // how far along it is, for drawing veins
+                }
                 row[k] = self.vert(mid + side * s * w + up * s.abs() * w * width * 0.35, up - side.normalize_or_zero() * s * 0.5, c, &p);
             }
             rows.push(row);
@@ -294,7 +304,7 @@ pub fn props(land: &Land) -> Mesh {
     for s in &land.stones {
         let k = s.id;
         let seed = k as f32 * 13.7;
-        let tone = rgb(0x8fa0a4).lerp(rgb(0xb09a9a), (k % 3) as f32 * 0.4);
+        let tone = rgb(0x94928a).lerp(rgb(0xa89a88), (k % 3) as f32 * 0.4);
         m.surface(
             30,
             18,
@@ -308,7 +318,7 @@ pub fn props(land: &Land) -> Mesh {
             |_, _, n| {
                 let fleck = noise(n.x * 3.0 + n.y * 2.0 + seed + 9.0, n.z * 3.0 + 9.0);
                 let mossy = n.y > 0.55 + noise(n.x * 2.5 + seed + 5.0, n.z * 2.5 + 5.0) * 0.45 && s.at.y + s.tall > 0.0;
-                if mossy { rgb(0x6fae5c) } else { tone * (0.86 + 0.28 * fleck) }
+                if mossy { rgb(0x7f9555) } else { tone * (0.86 + 0.28 * fleck) }
             },
         );
     }
@@ -327,7 +337,7 @@ pub fn props(land: &Land) -> Mesh {
         let r = rng.range(0.016, 0.038);
         let root = vec3(q.x, land.base(q) - r * 0.25, q.y);
         let part = Part::new(root, MOSS, rank, PLAIN);
-        let (low, high) = (rgb(0x2f7a4c), rgb([0x7cc25a, 0x5cae58, 0x93c95c][cushions % 3]));
+        let (low, high) = (rgb(0x3f6b45), rgb([0x86a257, 0x6f9453, 0x98a65a][cushions % 3]));
         let seed = cushions as f32;
         m.surface(
             12,
@@ -351,7 +361,7 @@ pub fn props(land: &Land) -> Mesh {
             let part = Part::new(vec3(q.x, land.base(q) - 0.003, q.y), SHROOM, rank, PLAIN);
             let lean = vec3(a.sin(), 0.0, a.cos()) * size * 0.18;
             m.tube(8, 4, part, |v| vec3(0.0, size * v, 0.0) + lean * v * v, |v| size * (0.20 - 0.07 * v), |_, _, _| rgb(0xf6e9d2));
-            let cap = [rgb(0xff7a68), rgb(0xf6a13c), rgb(0xff8e7c)][k % 3];
+            let cap = [rgb(0xb4483a), rgb(0xc08a42), rgb(0x9a6a4a)][k % 3];
             m.surface(
                 14,
                 8,
@@ -381,30 +391,7 @@ pub fn flora(land: &Land) -> [Mesh; 3] {
         let mark = m.mark();
         let root = vec3(q.x, land.base(q), q.y);
         let rank = (k as f32 * 0.618).fract();
-        let part = Part { params: [FERN, rank, 0.006, 0.0], ..Part::new(root, FERN, rank, LEAFY) };
-        let (dark, light) = (rgb(0x2a8352), rgb([0x8fd25c, 0x74c860, 0xa4d858][k % 3]));
-        let fronds = 9;
-        for n in 0..fronds {
-            let a = (n as f32 + rng.range(-0.2, 0.2)) / fronds as f32 * TAU + size * 9.0;
-            let out = vec3(a.cos(), 0.0, a.sin());
-            let len = 0.205 * size * [1.0, 0.78, 0.9][n % 3];
-            let lift = rng.range(0.85, 1.15);
-            let at = |p: f32| out * len * p * 0.92 + Vec3::Y * len * lift * (1.75 * p - 1.35 * p * p);
-            m.tube(4, 7, Part { finish: PLAIN, ..part }, at, |p| len * 0.026 * (1.1 - p), |_, p, _| dark.lerp(light, p * 0.6));
-            let pairs = 8;
-            for i in 1..=pairs {
-                let p = i as f32 / (pairs as f32 + 0.4);
-                let ahead = (at(p + 0.03) - at(p - 0.03)).normalize();
-                let side = ahead.cross(Vec3::Y).normalize();
-                let up = side.cross(ahead);
-                let l = len * (0.40 * (1.0 - p).powf(0.75) + 0.05) * (p * 7.0).min(1.0);
-                for s in [-1.0, 1.0] {
-                    let tint = dark.lerp(light, 0.25 + 0.6 * p);
-                    m.leaf(at(p), (side * s * 0.86 + ahead * 0.5) * l, up, l * 0.24, 0.22, part, (tint, light));
-                }
-            }
-            m.leaf(at(0.94), (at(1.0) - at(0.94)).normalize() * len * 0.16, Vec3::Y, len * 0.05, 0.2, part, (light, light));
-        }
+        m.bank_plant(species::bank(q), root, rank, size, k, &mut rng);
         m.unless(land.covered(q), mark);
     }
     let ferns = std::mem::take(&mut m);
@@ -413,28 +400,7 @@ pub fn flora(land: &Land) -> [Mesh; 3] {
         let rank = (k as f32 + 1.0) / n;
         let mark = m.mark();
         let root = vec3(q.x, land.base(q) - 0.004, q.y);
-        let (dark, light) = [(rgb(0x1f7a58), rgb(0x6fd07a)), (rgb(0x2c8a4c), rgb(0xa6d95a)), (rgb(0x8a3d5c), rgb(0xf08a7a))][if k % 7 == 3 { 2 } else { k % 2 }];
-        let tall = 0.40 * size;
-        let (lean, turn) = (rng.range(0.0, 0.05), rng.f() * TAU);
-        let at = |p: f32| vec3(turn.cos() * lean * p + (p * 7.0 + turn).sin() * 0.010, tall * p, turn.sin() * lean * p + (p * 6.0).cos() * 0.010);
-        let part = |p: f32| Part { params: [WEED, rank, 0.004 + 0.022 * p * p, 0.0], ..Part::new(root, WEED, rank, LEAFY) };
-        // The stem is cut in pieces so that each sways by its own height.
-        for s in 0..6 {
-            let (a, b) = (s as f32 / 6.0, (s + 1) as f32 / 6.0);
-            let first = m.v.len();
-            m.tube(4, 1, Part { finish: PLAIN, ..part(0.0) }, |v| at(a + (b - a) * v), |_| 0.0034, |_, _, _| dark);
-            for v in &mut m.v[first..] {
-                v.params[2] = part(v.pos[1] / tall).params[2];
-            }
-        }
-        let leaves = 15;
-        for i in 1..=leaves {
-            let p = i as f32 / leaves as f32;
-            let a = i as f32 * 2.4 + turn;
-            let l = 0.062 * size * (1.15 - 0.55 * p);
-            let along = vec3(a.cos(), 0.75 + p * 0.7, a.sin()).normalize() * l;
-            m.leaf(at(p), along, vec3(-a.cos(), 0.9, -a.sin()), l * 0.22, 0.30, part(p), (dark.lerp(light, 0.3 + p * 0.3), light));
-        }
+        m.pond_plant(species::pond(q, land.base(q)), root, rank, size, k, &mut rng);
         m.unless(land.covered(q), mark);
     }
     let weeds = std::mem::take(&mut m);
@@ -454,7 +420,7 @@ pub fn flora(land: &Land) -> [Mesh; 3] {
         let out = vec3(a.cos(), 0.0, a.sin());
         if fallen < 190 {
             fallen += 1;
-            let c = rgb([0xf09a3a, 0xd9553f, 0xe8b84a][fallen % 3]);
+            let c = rgb([0xb98246, 0x9a5a3c, 0xc2a058][fallen % 3]);
             let l = rng.range(0.022, 0.036);
             m.leaf(Vec3::Y * 0.007 - out * l * 0.5, (out + Vec3::Y * rng.range(0.0, 0.3)) * l, Vec3::Y, l * 0.28, 0.2, Part::new(root, FALLEN, rng.f() * 0.85, LEAFY), (c, c));
         } else if blades < 1500 {
@@ -462,29 +428,17 @@ pub fn flora(land: &Land) -> [Mesh; 3] {
             let rank = land.patch(q) / 1.05 + 0.02;
             let l = rng.range(0.018, 0.042);
             let part = Part { params: [MOSS, rank, 0.003, 0.0], ..Part::new(root, MOSS, rank, LEAFY) };
-            let c = rgb([0x58b25a, 0x7cc65c, 0x3f9c58, 0xa0d460][blades % 4]);
-            m.blade((out * rng.range(0.1, 0.6) + Vec3::Y).normalize() * l, out, l * 0.11, part, (rgb(0x2c7a4a), c));
+            let c = rgb([0x6a9556, 0x86a35a, 0x55814f, 0xa3ac62][blades % 4]);
+            m.blade((out * rng.range(0.1, 0.6) + Vec3::Y).normalize() * l, out, l * 0.11, part, (rgb(0x3f6a44), c));
         }
         m.unless(land.covered(q), mark);
     }
-    for (i, &(q, h, opens)) in land.flowers.iter().enumerate() {
+    for &(q, h, opens) in &land.flowers {
         let mark = m.mark();
         let root = vec3(q.x, land.base(q) - 0.002, q.y);
         let a = rng.f() * TAU;
-        let out = vec3(a.cos(), 0.0, a.sin());
         let part = Part { params: [FLOWER, opens, 0.004, 0.0], ..Part::new(root, FLOWER, 0.0, LEAFY) };
-        let head = vec3(out.x * 0.010, h, out.z * 0.010);
-        m.tube(4, 2, Part { finish: PLAIN, ..part }, |v| head * v, |_| 0.0022, |_, _, _| rgb(0x3f9a56));
-        m.leaf(head * 0.3, (out + Vec3::Y) * 0.018, Vec3::Y, 0.005, 0.2, part, (rgb(0x3f9a56), rgb(0x8fd25c)));
-        let petal = rgb([0xff8f7d, 0xfff4e6, 0xffc9d8, 0xffd15c][i % 4]);
-        // Tip the face towards the viewer so that blossoms read clearly.
-        let face = vec3(0.45, 1.0, 0.45).normalize();
-        let (x, z) = (face.cross(Vec3::X).normalize(), face.cross(face.cross(Vec3::X)).normalize());
-        for p in 0..5 {
-            let (s, c) = (p as f32 / 5.0 * TAU + a).sin_cos();
-            m.leaf(head, (x * c + z * s + face * 0.25) * 0.019, face, 0.0082, 0.2, part, (petal * 0.92, petal));
-        }
-        m.ball(head + face * 0.003, Vec3::splat(0.0060), 6, Part { finish: PLAIN, ..part }, rgb(0xf7b23c));
+        m.blossom(species::flower(q), h, a, part);
         m.unless(land.covered(q), mark);
     }
     [ferns, weeds, m]
@@ -514,23 +468,23 @@ impl Mesh {
 pub fn fittings() -> Mesh {
     let mut m = Mesh::default();
     let metal = Part { finish: SMOOTH, ..BODY };
-    let (teal, pale, deep) = (rgb(0x2f8f95), rgb(0x8fe0d2), rgb(0x1c5a68));
+    let (teal, pale, deep) = (rgb(0xb8934e), rgb(0xd9bf85), rgb(0x7a5c30));
     m.lathe(64, &[(0.0, 0.905), (0.235, 0.905)], Part { finish: LAMP, ..BODY }, |_, _| Vec3::ONE);
     m.lathe(
         64,
-        &[(0.235, 0.895), (0.290, 0.895), (0.306, 0.912), (0.306, 0.945), (0.292, 0.960), (0.270, 0.966), (0.262, 0.985), (0.235, 1.020), (0.185, 1.048), (0.120, 1.064), (0.0, 1.070)],
+        &[(0.235, 0.895), (0.290, 0.895), (0.306, 0.912), (0.306, 0.945), (0.292, 0.960), (0.270, 0.966), (0.262, 0.980), (0.235, 1.002), (0.185, 1.020), (0.120, 1.030), (0.0, 1.034)],
         metal,
         |u, y| if y > 0.955 && y < 0.97 { deep } else if y < 0.95 && (u * 24.0).fract() < 0.5 { teal * 0.82 } else { teal },
     );
-    m.lathe(24, &[(0.050, 1.060), (0.030, 1.085), (0.052, 1.105), (0.056, 1.125), (0.040, 1.148), (0.0, 1.156)], metal, |_, _| pale);
-    let (wood, light, dark) = (rgb(0x9a5a48), rgb(0xc98460), rgb(0x6b3a3c));
+    m.lathe(24, &[(0.050, 1.026), (0.028, 1.040), (0.044, 1.054), (0.046, 1.066), (0.034, 1.080), (0.0, 1.086)], metal, |_, _| pale);
+    let (wood, light, dark) = (rgb(0x7a5136), rgb(0xa87a50), rgb(0x573723));
     let grain = move |u: f32, y: f32| {
         let k = noise(u * 60.0 + 3.0, y * 22.0 + 20.0);
-        if y > -0.865 { light } else if y < -1.02 { dark } else { wood.lerp(light, k * 0.55) }
+        if y > -0.865 { light } else if y < -0.965 { dark } else { wood.lerp(light, k * 0.55) }
     };
     m.lathe(
         72,
-        &[(0.440, -0.880), (0.470, -0.855), (0.520, -0.855), (0.545, -0.880), (0.535, -0.920), (0.505, -0.950), (0.500, -0.985), (0.530, -1.015), (0.590, -1.035), (0.600, -1.060), (0.585, -1.080), (0.0, -1.080)],
+        &[(0.440, -0.880), (0.465, -0.858), (0.505, -0.858), (0.525, -0.880), (0.510, -0.912), (0.480, -0.930), (0.480, -0.945), (0.520, -0.962), (0.532, -0.978), (0.520, -0.992), (0.0, -0.992)],
         BODY,
         grain,
     );
@@ -539,87 +493,92 @@ pub fn fittings() -> Mesh {
 
 /// Krill, about one unit long, swimming towards +x. Params: how far along the
 /// body, how much it swings, how much it flaps, and the timing of the flap.
-impl Mesh {
-    /// Note how high each corner of an eye is, so that the lid can come down.
-    fn lids(&mut self, first: usize, y: f32, r: f32) {
-        for v in &mut self.v[first..] {
-            v.params = [0.0, 0.0, 0.0, ((v.pos[1] - y) / r * 0.5 + 0.5).clamp(0.0, 1.0)];
-        }
-    }
-}
-
 pub fn krill() -> Mesh {
     let mut m = Mesh::default();
     let shell = |finish: f32| Part { finish, ..BODY };
-    let spine = |s: f32| vec3(0.36 - 0.86 * s, 0.05 * (s * PI).sin() - 0.20 * s * s * s, 0.0);
+    let spine = |s: f32| vec3(0.36 - 0.86 * s, 0.045 * (s * PI).sin() - 0.17 * s * s * s, 0.0);
     let girth = |s: f32| {
-        let nose = (s / 0.16).min(1.0).sqrt();
-        let end = ((1.0 - s) / 0.05).min(1.0).sqrt();
-        let ring = if s > 0.38 { 1.0 - 0.07 * (0.5 - 0.5 * ((s - 0.38) * 11.0 * TAU).cos()) } else { 1.0 };
-        0.148 * nose * end * (1.0 - 0.62 * s) * ring
+        let nose = (s / 0.20).min(1.0).powf(0.7);
+        let end = ((1.0 - s) / 0.05).clamp(0.0, 1.0).sqrt();
+        // Six plates along the tail, each overlapping the next.
+        let ring = if s > 0.38 { 1.0 - 0.13 * ((s - 0.38) * 9.7).fract() } else { 1.0 };
+        0.118 * nose * end * (1.0 - 0.55 * s) * ring
     };
-    let (coral, rose, pale) = (rgb(0xff7358), rgb(0xe03c54), rgb(0xffc09c));
+    let (rose, red, pale) = (rgb(0xdb8d72), rgb(0xa8402f), rgb(0xf0cdb0));
     let first = m.v.len();
     m.surface(
-        16,
-        36,
+        20,
+        60,
         shell(PLAIN),
         |u, v| {
             let c = spine(v);
             let (s, k) = (u * TAU).sin_cos();
-            (c + vec3(0.0, s * 1.12, k) * girth(v), c)
+            (c + vec3(0.0, s * 1.18, k * 0.86) * girth(v), c)
         },
-        |_, v, n| {
-            let band = v > 0.40 && (((v - 0.38) * 11.0).fract() - 0.5).abs() < 0.16;
-            let c = if n.y < -0.35 { pale } else if n.y > 0.75 { coral.lerp(pale, 0.25) } else { coral };
-            if band { c.lerp(rose, 0.7) } else { c }
+        |u, v, n| {
+            let seam = v > 0.38 && ((v - 0.38) * 9.7).fract() < 0.13 || (v - 0.375).abs() < 0.010;
+            let c = if n.y < -0.3 { pale } else { rose.lerp(pale, 0.35 * (1.0 - n.y.max(0.0))) };
+            // Red freckles, and the dark line of its last meal along the back.
+            let freckle = noise(u * 15.0 + 2.0, v * 34.0) > 0.74;
+            let gut = n.y > 0.86 && (0.12..0.85).contains(&v);
+            if seam {
+                red
+            } else if gut {
+                rgb(0x7d7446).lerp(c, 0.35)
+            } else if freckle {
+                c.lerp(red, 0.7)
+            } else {
+                c
+            }
         },
     );
-    // Tail fan.
-    for (z, l) in [(0.0, 0.17), (0.075, 0.15), (-0.075, 0.15f32)] {
-        let at = spine(1.0) + vec3(-l * 0.45, -0.035, z * 0.8);
-        m.ball(at, vec3(l * 0.62, 0.016, 0.045), 10, shell(PLAIN), if z == 0.0 { coral } else { rose });
+    // The beak between its eyes, and the five blades of the tail fan.
+    m.tube(5, 4, shell(PLAIN), |v| vec3(0.29 + 0.12 * v, 0.066 + 0.012 * v, 0.0), |v| 0.016 * (1.05 - v), |_, _, _| red);
+    for (z, l) in [(0.0, 0.17), (0.050, 0.155), (-0.050, 0.155), (0.105, 0.135), (-0.105, 0.135f32)] {
+        m.leaf(spine(0.985), vec3(-l, -0.040, z), Vec3::Y, 0.026, 0.05, shell(PLAIN), (rose, red));
     }
     for v in &mut m.v[first..] {
         let s = ((0.36 - v.pos[0]) / 0.86).clamp(0.0, 1.25);
         v.params = [s, s * s, 0.0, 0.0];
     }
-    // Swimming legs, beating in a wave from the tail forwards.
-    for i in 0..6 {
-        let s = 0.34 + i as f32 * 0.085;
+    // A basket of fine feeding legs under the chest, then broad paddles that
+    // beat in a wave from the tail forwards.
+    for i in 0..12 {
+        let chest = i < 7;
+        let s = if chest { 0.13 + i as f32 * 0.034 } else { 0.40 + (i - 7) as f32 * 0.092 };
         for z in [-1.0, 1.0f32] {
-            let from = spine(s) + vec3(0.0, -girth(s) * 0.7, z * girth(s) * 0.5);
+            let from = spine(s) + vec3(0.0, -girth(s) * 0.85, z * girth(s) * 0.45);
+            let (long, thick) = if chest { (0.135, 0.0085) } else { (0.095, 0.017) };
             let first = m.v.len();
             m.tube(
                 5,
-                5,
+                6,
                 shell(PLAIN),
-                |v| from + vec3(-0.03 * v * v, -0.115 * v, z * 0.030 * v),
-                |v| 0.022 * (1.0 - v * 0.65),
-                |_, v, _| rose.lerp(pale, v * 0.5),
+                |v| from + if chest { vec3(0.055 * (v * PI).sin() - 0.02 * v, -long * v, z * 0.036 * (v * PI).sin()) } else { vec3(-0.035 * v * v, -long * v, z * 0.026 * v) },
+                |v| thick * (1.0 - v * 0.75),
+                |_, v, _| rose.lerp(if chest { red } else { pale }, v * 0.6),
             );
             for v in &mut m.v[first..] {
-                let down = ((from.y - v.pos[1]) / 0.115).clamp(0.0, 1.0);
-                v.params = [s, s * s, down, i as f32 / 6.0];
+                let down = ((from.y - v.pos[1]) / long).clamp(0.0, 1.0);
+                v.params = [s, s * s, if chest { down * 0.35 } else { down }, i as f32 / 12.0];
             }
         }
     }
-    // Feelers sweep forwards, then back over the head.
     for z in [-1.0, 1.0f32] {
+        // Long feelers sweep back over the body, short ones point ahead.
         let first = m.v.len();
-        m.tube(4, 10, shell(PLAIN), |v| vec3(0.34 + 0.30 * v - 0.16 * v * v * v, 0.045 + 0.20 * v * v, z * (0.04 + 0.13 * v)), |v| 0.0085 * (1.15 - v), |_, _, _| rose);
-        m.tube(4, 7, shell(PLAIN), |v| vec3(0.34 + 0.22 * v, -0.01 - 0.06 * v * v, z * (0.03 + 0.07 * v)), |v| 0.0080 * (1.15 - v), |_, _, _| rose);
-        for v in &mut m.v[first..] {
-            v.params = [0.0, 0.0, 0.0, 0.0];
+        m.tube(4, 18, shell(PLAIN), |v| vec3(0.32 + 0.30 * (v * 2.2).sin() * (1.0 - 0.4 * v) - 0.42 * v * v, 0.030 + 0.21 * v, z * (0.03 + 0.19 * v)), |v| 0.0062 * (1.1 - v), |_, _, _| red);
+        for k in [0.0, 1.0f32] {
+            m.tube(4, 8, shell(PLAIN), |v| vec3(0.33 + 0.23 * v, 0.020 - (0.05 + 0.05 * k) * v * v, z * (0.025 + (0.04 + 0.05 * k) * v)), |v| 0.0062 * (1.15 - v), |_, _, _| rose);
         }
-        // Big friendly eyes.
-        let eye = vec3(0.275, 0.078, z * 0.100);
-        let first = m.v.len();
-        m.ball(eye, Vec3::splat(0.064), 14, shell(PLAIN + EYE), rgb(0xfffaf2));
-        let look = vec3(0.62, 0.30, z * 0.75).normalize();
-        m.ball(eye + look * 0.028, Vec3::splat(0.043), 12, shell(SMOOTH + EYE), rgb(0x182238));
-        m.ball(eye + look * 0.064 + vec3(0.0, 0.018, 0.0), Vec3::splat(0.013), 6, shell(SMOOTH + EYE), Vec3::ONE);
-        m.lids(first, eye.y, 0.064);
+        // Round black eyes on short stalks.
+        let eye = vec3(0.285, 0.046, z * 0.074);
+        m.ball(eye - vec3(0.010, 0.006, z * 0.012), Vec3::splat(0.026), 8, shell(PLAIN), rose);
+        m.ball(eye, Vec3::splat(0.037), 12, shell(SMOOTH), rgb(0x1f1a18));
+        m.ball(eye + vec3(0.014, 0.020, z * 0.016), Vec3::splat(0.009), 6, shell(SMOOTH), rgb(0xd9cdb8));
+        for v in &mut m.v[first..] {
+            v.params = [0.0; 4];
+        }
     }
     m
 }
@@ -627,33 +586,63 @@ pub fn krill() -> Mesh {
 pub fn beetle() -> Mesh {
     let mut m = Mesh::default();
     let part = |finish: f32| Part { finish, ..BODY };
-    let (blue, sheen, dark) = (rgb(0x2aa6a0), rgb(0x7be0c0), rgb(0x1d2b44));
+    let (green, gold, dark) = (rgb(0x3f6a4a), rgb(0xa98f48), rgb(0x2a241e));
+    // The wing cases: ridged, with a seam down the middle.
     m.surface(
-        18,
+        44,
+        22,
+        part(PLAIN),
+        |u, v| {
+            let d = dir(u, v);
+            let ridge = 1.0 + if d.y > 0.0 { 0.014 * (d.z.abs() * 26.0).cos() } else { 0.0 };
+            let c = vec3(-0.12, 0.15, 0.0);
+            (c + d * vec3(0.34, if d.y > 0.0 { 0.23 } else { 0.09 }, 0.245) * ridge, c)
+        },
+        |u, v, n| {
+            let p = dir(u, v);
+            if n.y < 0.0 || p.z.abs() < 0.030 {
+                return dark;
+            }
+            let sheen = green.lerp(gold, (0.15 + 0.7 * noise(p.x * 3.0 + 4.0, p.z * 4.0 + 4.0)).min(1.0) * 0.8);
+            if (p.z.abs() * 26.0).cos() < -0.45 { sheen * 0.62 } else { sheen }
+        },
+    );
+    // The shield behind its head, then the head and jaws.
+    m.surface(
+        20,
         12,
         part(PLAIN),
         |u, v| {
             let d = dir(u, v);
-            (vec3(-0.06, 0.16, 0.0) + d * vec3(0.40, if d.y > 0.0 { 0.27 } else { 0.10 }, 0.29), vec3(-0.06, 0.16, 0.0))
+            let c = vec3(0.22, 0.145, 0.0);
+            (c + d * vec3(0.135, if d.y > 0.0 { 0.165 } else { 0.08 }, 0.205), c)
         },
-        |u, v, n| {
-            let p = dir(u, v);
-            if n.y < 0.0 || p.z.abs() < 0.07 { dark } else if (p.x * 5.5 + 0.2).sin().abs() < 0.28 { sheen } else { blue }
-        },
+        |u, v, n| if n.y < 0.0 { dark } else { green.lerp(gold, 0.25 + 0.4 * noise(u * 8.0, v * 8.0)) * 0.88 },
     );
-    m.ball(vec3(0.36, 0.15, 0.0), vec3(0.15, 0.13, 0.17), 12, part(PLAIN), dark);
+    m.ball(vec3(0.375, 0.125, 0.0), vec3(0.085, 0.070, 0.105), 12, part(PLAIN), dark);
     for z in [-1.0, 1.0f32] {
-        let first = m.v.len();
-        m.ball(vec3(0.43, 0.21, z * 0.09), Vec3::splat(0.052), 10, part(PLAIN + EYE), rgb(0xfffaf2));
-        m.ball(vec3(0.466, 0.222, z * 0.104), Vec3::splat(0.030), 8, part(SMOOTH + EYE), dark);
-        m.lids(first, 0.21, 0.052);
-        m.tube(4, 5, part(PLAIN), |v| vec3(0.44 + 0.17 * v, 0.23 + 0.14 * v - 0.06 * v * v, z * (0.04 + 0.14 * v)), |_| 0.014, |_, _, _| dark);
+        m.tube(5, 4, part(PLAIN), |v| vec3(0.43 + 0.055 * v, 0.105, z * (0.045 - 0.03 * v * v)), |v| 0.016 * (1.1 - v), |_, _, _| dark);
+        m.ball(vec3(0.395, 0.150, z * 0.078), Vec3::splat(0.026), 8, part(SMOOTH), rgb(0x120f0c));
+        // Elbowed feelers with a club at the end.
+        m.tube(4, 8, part(PLAIN), |v| vec3(0.42 + 0.13 * v, 0.145 + 0.07 * (v * PI * 0.8).sin(), z * (0.06 + 0.15 * v)), |v| if v > 0.78 { 0.018 } else { 0.0085 }, |_, _, _| rgb(0x5f4a30));
         for i in 0..3 {
             let first = m.v.len();
-            let x = 0.18 - i as f32 * 0.21;
-            m.tube(5, 5, part(PLAIN), |v| vec3(x + (x * 0.5) * v, 0.14 + 0.12 * (v * PI).sin() - 0.14 * v, z * (0.20 + 0.24 * v)), |v| 0.030 * (1.1 - 0.6 * v), |_, _, _| dark);
+            let x = 0.20 - i as f32 * 0.19;
+            let sweep = [0.10, -0.02, -0.16][i];
+            // Thigh, shin and foot.
+            m.tube(
+                6,
+                12,
+                part(PLAIN),
+                |v| {
+                    let knee = (v * 2.2).min(1.0);
+                    vec3(x + sweep * v + 0.12 * (v - 0.75).max(0.0), 0.12 + 0.11 * knee - 0.375 * (v - 0.40).max(0.0), z * (0.17 + 0.17 * knee + 0.10 * v))
+                },
+                |v| if v < 0.45 { 0.027 } else if v < 0.78 { 0.018 } else { 0.011 },
+                |_, v, _| if v > 0.78 { rgb(0x5f4a30) } else { dark },
+            );
             for v in &mut m.v[first..] {
-                let out = ((v.pos[2].abs() - 0.18) / 0.24).clamp(0.0, 1.0);
+                let out = ((v.pos[2].abs() - 0.17) / 0.27).clamp(0.0, 1.0);
                 v.params = [0.0, 0.0, out, if (i % 2 == 0) == (z > 0.0) { 0.0 } else { 0.5 }];
             }
         }
@@ -664,19 +653,50 @@ pub fn beetle() -> Mesh {
 pub fn firefly() -> Mesh {
     let mut m = Mesh::default();
     let part = |finish: f32| Part { finish, ..BODY };
-    let dark = rgb(0x33304e);
-    m.ball(vec3(0.10, 0.0, 0.0), vec3(0.20, 0.13, 0.13), 12, part(PLAIN), dark);
-    m.ball(vec3(0.32, 0.03, 0.0), vec3(0.13, 0.12, 0.13), 12, part(PLAIN), rgb(0xe9745c));
-    // The lantern: finish 3 glows when the insect does.
-    m.ball(vec3(-0.20, -0.05, 0.0), vec3(0.23, 0.14, 0.14), 14, part(LAMP), rgb(0xd8e35a));
+    let (brown, cream, dark) = (rgb(0x4a382a), rgb(0xd2b888), rgb(0x2a221c));
+    // Body in rings; the last of it is the lantern, whose finish glows.
+    m.tube(12, 12, part(PLAIN), |v| vec3(0.16 - 0.30 * v, -0.015, 0.0), |v| 0.078 * (0.75 + 0.25 * (v * PI).sin()) * (1.0 - 0.08 * (v * 4.0).fract()), |_, v, _| if (v * 4.0).fract() < 0.15 { dark } else { brown });
+    m.surface(
+        14,
+        14,
+        part(LAMP),
+        |u, v| {
+            let d = dir(u, v);
+            let c = vec3(-0.22, -0.025, 0.0);
+            (c + d * vec3(0.17, 0.078, 0.084) * (1.0 - 0.06 * (d.x * 14.0).sin().abs()), c)
+        },
+        |_, _, _| rgb(0xc9c477),
+    );
+    // A broad rosy shield with a dark spot, half hiding the head.
+    m.surface(
+        18,
+        10,
+        part(PLAIN),
+        |u, v| {
+            let c = vec3(0.245, 0.028, 0.0);
+            (c + dir(u, v) * vec3(0.115, 0.052, 0.125), c)
+        },
+        |u, v, _| {
+            let d = dir(u, v);
+            if d.x.hypot(d.z) < 0.42 { dark } else { rgb(0xc4785a) }
+        },
+    );
+    m.ball(vec3(0.345, 0.0, 0.0), vec3(0.055, 0.045, 0.062), 10, part(PLAIN), dark);
     for z in [-1.0, 1.0f32] {
+        m.ball(vec3(0.365, 0.008, z * 0.046), Vec3::splat(0.028), 8, part(SMOOTH), rgb(0x120f0c));
+        m.tube(4, 10, part(PLAIN), |v| vec3(0.37 + 0.20 * v, 0.02 + 0.09 * (v * 2.2).sin(), z * (0.03 + 0.14 * v)), |v| 0.0085 * (1.2 - 0.5 * v) * (1.0 - 0.3 * (v * 9.0).fract()), |_, _, _| dark);
+        for i in 0..3 {
+            let x = 0.20 - i as f32 * 0.10;
+            m.tube(4, 5, part(PLAIN), |v| vec3(x - 0.04 * v, -0.05 - 0.07 * v, z * (0.05 + 0.08 * (v * 2.0).sin())), |v| 0.010 * (1.1 - v * 0.6), |_, _, _| dark);
+        }
+        // Wing cases held up and out, and the clear wings below them.
         let first = m.v.len();
-        m.ball(vec3(0.38, 0.08, z * 0.08), Vec3::splat(0.050), 10, part(PLAIN + EYE), rgb(0xfffaf2));
-        m.ball(vec3(0.415, 0.09, z * 0.095), Vec3::splat(0.028), 8, part(SMOOTH + EYE), rgb(0x182238));
-        m.lids(first, 0.08, 0.050);
-        m.tube(4, 4, part(PLAIN), |v| vec3(0.40 + 0.15 * v, 0.12 + 0.12 * v, z * (0.04 + 0.08 * v)), |_| 0.013, |_, _, _| dark);
+        m.leaf(vec3(0.15, 0.055, z * 0.045), vec3(-0.30, 0.110, z * 0.20), Vec3::Y, 0.062, 0.05, part(PLAIN), (brown, cream));
+        for v in &mut m.v[first..] {
+            v.params = [0.0, 0.0, 0.10, 0.0];
+        }
         let first = m.v.len();
-        m.ball(vec3(-0.02, 0.15, z * 0.26), vec3(0.15, 0.012, 0.24), 12, part(SMOOTH), rgb(0xd9f4ff));
+        m.ball(vec3(-0.02, 0.085, z * 0.25), vec3(0.125, 0.006, 0.235), 16, part(SMOOTH), rgb(0xd9d2bc));
         for v in &mut m.v[first..] {
             v.params = [0.0, 0.0, 1.0, 0.0];
         }
@@ -688,7 +708,7 @@ pub fn firefly() -> Mesh {
 pub fn worm() -> Mesh {
     let mut m = Mesh::default();
     let part = |finish: f32| Part { finish, ..BODY };
-    let (pink, rose, pale) = (rgb(0xe08a82), rgb(0xb9585f), rgb(0xf6bfa8));
+    let (pink, rose, pale) = (rgb(0xb9807a), rgb(0x8a4f4c), rgb(0xdcb294));
     let girth = |s: f32| {
         let ends = (s / 0.10).min(1.0).powf(0.6) * ((1.0 - s) / 0.16).clamp(0.0, 1.0).powf(0.6);
         let saddle = 0.014 * (1.0 - ((s - 0.31) / 0.075).powi(2)).max(0.0).sqrt();
@@ -711,12 +731,6 @@ pub fn worm() -> Mesh {
     );
     for v in &mut m.v {
         v.params = [(0.5 - v.pos[0]).clamp(0.0, 1.0), 0.0, 0.0, 0.0];
-    }
-    for z in [-1.0, 1.0f32] {
-        let first = m.v.len();
-        m.ball(vec3(0.425, 0.112, z * 0.040), Vec3::splat(0.032), 10, part(PLAIN + EYE), rgb(0xfffaf2));
-        m.ball(vec3(0.444, 0.120, z * 0.050), Vec3::splat(0.020), 8, part(SMOOTH + EYE), rgb(0x182238));
-        m.lids(first, 0.112, 0.032);
     }
     m
 }

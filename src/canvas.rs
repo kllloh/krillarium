@@ -9,19 +9,22 @@ pub type Colour = [f32; 4];
 pub const fn rgb(hex: u32) -> Colour {
     [(hex >> 16 & 255) as f32 / 255.0, (hex >> 8 & 255) as f32 / 255.0, (hex & 255) as f32 / 255.0, 1.0]
 }
-pub const INK: Colour = rgb(0x0c1526);
-pub const CARD: Colour = rgb(0x17394a);
-pub const WELL: Colour = rgb(0x0e2734);
-pub const TEAL: Colour = rgb(0x2b8d93);
-pub const AQUA: Colour = rgb(0x8ad8cf);
-pub const FOAM: Colour = rgb(0xf3fbf3);
-pub const MOSS: Colour = rgb(0x4fb06a);
-pub const LEAF: Colour = rgb(0xa9dc5f);
-pub const SAND: Colour = rgb(0xffcf70);
-pub const CORAL: Colour = rgb(0xff8a74);
-pub const ROSE: Colour = rgb(0xe9647a);
-pub const VIOLET: Colour = rgb(0xb7a2f2);
-pub const SKY: Colour = rgb(0x6fc3f2);
+/// Brown ink on laid paper, and the colours of an 18th-century paintbox.
+pub const INK: Colour = rgb(0x33221a);
+pub const CARD: Colour = rgb(0xebdfc1);
+pub const WELL: Colour = rgb(0xd9c69c);
+pub const TAN: Colour = rgb(0xd8c08b);
+/// Words, and quieter words.
+pub const TEXT: Colour = rgb(0x33221a);
+pub const SOFT: Colour = rgb(0x6f5336);
+pub const MOSS: Colour = rgb(0x3f6b3c);
+pub const LEAF: Colour = rgb(0x6d7d22);
+pub const SAND: Colour = rgb(0xa06a1c);
+pub const CORAL: Colour = rgb(0xa8391f);
+pub const ROSE: Colour = rgb(0x96455c);
+pub const VIOLET: Colour = rgb(0x6a4f7c);
+pub const SKY: Colour = rgb(0x3d6484);
+pub const PEARL: Colour = rgb(0xf8f2e6);
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Align {
@@ -46,11 +49,13 @@ pub struct Canvas {
     pub h: f32,
     shapes: Vec<Shape>,
     words: Vec<Words>,
+    /// Words over a night sky are written in white ink instead.
+    pub night: bool,
 }
 
 impl Canvas {
     pub fn new(w: f32, h: f32) -> Self {
-        Canvas { w, h, shapes: vec![], words: vec![] }
+        Canvas { w, h, shapes: vec![], words: vec![], night: false }
     }
     pub fn clear(&mut self, w: f32, h: f32) {
         (self.w, self.h) = (w, h);
@@ -62,6 +67,11 @@ impl Canvas {
     #[allow(clippy::too_many_arguments)]
     pub fn card(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, fill: Colour, line: Colour, border: f32, sheen: f32) {
         self.shapes.push(Shape { rect: [x, y, w, h], fill, line, shape: [r.min(w / 2.0).min(h / 2.0), border, 0.0, sheen] });
+    }
+    /// A leaf of paper with an engraver's double rule.
+    pub fn sheet(&mut self, x: f32, y: f32, w: f32, h: f32, a: f32) {
+        self.card(x, y, w, h, 3.0, [CARD[0], CARD[1], CARD[2], a], INK, 0.9, 0.0);
+        self.card(x + 2.6, y + 2.6, w - 5.2, h - 5.2, 1.5, [CARD[0], CARD[1], CARD[2], 0.0], SOFT, 0.45, 0.0);
     }
     /// A round-ended line; a dot if both ends are the same.
     pub fn line(&mut self, a: (f32, f32), b: (f32, f32), r: f32, c: Colour) {
@@ -75,6 +85,7 @@ impl Canvas {
         self.words.push(Words { text: s.into(), x, y, size, colour, align, over: false });
     }
     pub fn text_over(&mut self, s: &str, x: f32, y: f32, size: f32, colour: Colour) {
+        let colour = if self.night { [0, 1, 2, 3].map(|i| colour[i] * 0.28 + PEARL[i] * 0.72) } else { colour };
         self.words.push(Words { text: s.into(), x, y, size, colour, align: Align::Left, over: true });
     }
 
@@ -100,7 +111,8 @@ impl Canvas {
                 let r = (t.size * k * 0.055).max(1.0);
                 for i in 0..12 {
                     let (s, c) = (i as f32 * 0.5236).sin_cos();
-                    put(c * r, s * r + r * 0.35, INK);
+                    let [red, green, blue, _] = if self.night { rgb(0x2b2a30) } else { CARD };
+                    put(c * r, s * r, [red, green, blue, if size < 18 { 0.22 } else { 1.0 }]);
                 }
             }
             put(0.0, 0.0, t.colour);

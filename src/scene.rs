@@ -3,18 +3,21 @@
 //!
 //! Creatures live in creature space and particles in globe space; see `land`.
 
+use crate::burrows::Burrows;
 use crate::gfx::{Creature, Eye, Frame, Look, Spark, RIGHT as AHEAD};
 use crate::land::{noise, smooth, to_globe, Land, C, CZ, R, RZ, SPAN, Stone};
 use crate::shop::{Item, Trinket};
 use crate::genes::Genes;
 use crate::sim::{Bug, BugKind, Krill, Rng, Sim};
+use crate::species::{self, Form};
 use crate::stats::Subject;
+use crate::temper::{Nature, Temper, Treat};
 use macroquad::math::{vec2, vec3, vec4, Vec2, Vec3};
 use std::f32::consts::{PI, SQRT_2, TAU};
 
 /// Size of the picture: the globe, its lamp cap above and stand below.
 pub const VIEW_W: f32 = 318.0;
-pub const VIEW_H: f32 = 338.0;
+pub const VIEW_H: f32 = 326.0;
 /// Globe radius and middle in the picture.
 pub const RS: f32 = R * SQRT_2;
 const MID_X: f32 = VIEW_W / 2.0;
@@ -62,6 +65,20 @@ struct Bead {
     size: f32,
 }
 
+/// A treat lying in the globe until it is eaten.
+pub struct Morsel {
+    pub treat: Treat,
+    pub p: Vec3,
+    /// How many animals can still have some, and how long it has lain there.
+    bites: u32,
+    age: f32,
+    wet: bool,
+}
+/// Seconds before a treat dissolves.
+const FRESH: f32 = 45.0;
+/// How far off an animal can smell one, in creature space.
+const SCENT: f32 = 78.0;
+
 /// Things the player did that deserve a flourish.
 #[derive(Clone, Copy, PartialEq)]
 pub enum Flourish {
@@ -82,6 +99,12 @@ pub struct Scene {
     /// Which side the globe is seen from.
     pub eye: Eye,
     pub land: Land,
+    pub burrows: Burrows,
+    /// How high water stands in the tunnels.
+    flood: f32,
+    /// The pond's surface when last looked at, in creature space.
+    pond_top: f32,
+    morsels: Vec<Morsel>,
     motes: Vec<Mote>,
     ripples: Vec<(Vec2, f32, f32)>,
     beads: Vec<Bead>,
@@ -113,6 +136,10 @@ impl Scene {
         let mut rng = Rng::new(seed ^ 0x5A5A);
         Scene {
             land: Land::new(seed),
+            burrows: Burrows::default(),
+            flood: -0.4,
+            pond_top: 108.0,
+            morsels: vec![],
             motes: vec![],
             ripples: vec![],
             beads: (0..140).map(|_| Bead { around: rng.f(), fall: rng.f(), size: rng.f() }).collect(),
@@ -214,12 +241,24 @@ impl Scene {
                 (p - d, p + d, if b.kind == BugKind::Worm { 0.020 } else { 0.034 })
             }
             Subject::Fern(i) => {
-                let p = root(l.ferns[i].0) + Vec3::Y * 0.11 * grown;
-                (p, p, 0.19 * grown)
+                let (q, form) = (l.ferns[i].0, species::bank(l.ferns[i].0));
+                let tall = form.tall() * grown;
+                match form {
+                    Form::Fern => (root(q) + Vec3::Y * 0.11 * grown, root(q) + Vec3::Y * 0.11 * grown, 0.19 * grown),
+                    Form::Foxglove | Form::Horsetail => (root(q), root(q) + Vec3::Y * tall, 0.05),
+                    _ => (root(q) + Vec3::Y * tall * 0.3, root(q) + Vec3::Y * tall * 0.6, 0.09 * grown.max(0.5)),
+                }
             }
             Subject::Weed(i) => {
-                let p = root(l.weeds[i].0);
-                (p, p + Vec3::Y * 0.45 * grown, 0.045)
+                let q = l.weeds[i].0;
+                match species::pond(q, l.base(q)) {
+                    Form::Lily => {
+                        let p = vec3(q.x, Self::level_y(sim), q.y);
+                        (p, p, 0.07)
+                    }
+                    Form::Reed => (root(q), root(q) + Vec3::Y * 0.31 * grown, 0.04),
+                    _ => (root(q), root(q) + Vec3::Y * 0.45 * grown, 0.045),
+                }
             }
             Subject::Shroom(i) => {
                 let p = root(l.shrooms[i]);
@@ -366,7 +405,7 @@ impl Scene {
             let p = vec3(q.x, self.land.base(q) + 0.02, q.y);
             if p.length() < 0.9 {
                 self.add(Mote { look: Look::Puff, v: d * 0.05 + Vec3::Y * 0.02, size: 0.03, grow: 0.05, life: 1.1, color: [0.95, 0.86, 0.66, 0.55], ..mote(Way::Drift, p) });
-                self.add(Mote { look: Look::Star, v: d * 0.06 + Vec3::Y * 0.09, size: 0.016, grow: -0.012, life: 0.9, glow: 0.8, color: [1.0, 0.95, 0.75, 1.0], ..mote(Way::Drift, p) });
+                self.add(Mote { look: Look::Star, v: d * 0.06 + Vec3::Y * 0.09, size: 0.016, grow: -0.012, life: 0.9, glow: 0.0, color: tint(0xb07a2a, 1.0), ..mote(Way::Drift, p) });
             }
         }
     }
@@ -382,7 +421,7 @@ impl Scene {
             self.greet(p);
             for _ in 0..5 {
                 let v = vec3(self.rng.range(-0.05, 0.05), self.rng.range(0.02, 0.10), self.rng.range(-0.05, 0.05));
-                self.add(Mote { look: Look::Star, v, size: 0.018, grow: -0.012, life: 1.4, glow: 0.8, color: [1.0, 0.95, 0.75, 1.0], ..mote(Way::Drift, p) });
+                self.add(Mote { look: Look::Star, v, size: 0.018, grow: -0.012, life: 1.4, glow: 0.0, color: tint(0xb07a2a, 1.0), ..mote(Way::Drift, p) });
             }
         }
     }
@@ -390,7 +429,7 @@ impl Scene {
     /// A soft wink of light where something was picked.
     pub fn greet(&mut self, p: Vec3) {
         let on = p + self.eye.view * (1.05 - p.dot(self.eye.view));
-        self.add(Mote { look: Look::Star, size: 0.05, grow: -0.05, life: 0.5, front: true, glow: 0.9, color: [1.0, 0.97, 0.8, 1.0], ..mote(Way::Drift, on) });
+        self.add(Mote { look: Look::Star, size: 0.05, grow: -0.05, life: 0.5, front: true, glow: 0.0, color: tint(0x8a5a22, 0.9), ..mote(Way::Drift, on) });
     }
 
     /// Tap the glass: ripples, and whatever is near takes fright.
@@ -406,28 +445,110 @@ impl Scene {
         let q = vec2(px - MID_X, MID_Y - py) / RS;
         let on = self.eye.right * q.x + self.eye.up * q.y + self.eye.view * 1.05;
         for (size, life) in [(0.16, 0.55), (0.10, 0.40)] {
-            self.add(Mote { look: Look::Ring, size: 0.015, grow: size, life, front: true, glow: 0.7, color: [0.8, 1.0, 0.96, 0.75], ..mote(Way::Drift, on) });
+            self.add(Mote { look: Look::Ring, size: 0.015, grow: size, life, front: true, glow: 0.0, color: tint(0x3b2a1c, 0.7), ..mote(Way::Drift, on) });
         }
         for i in 0..8 {
             let a = i as f32 / 8.0 * TAU + self.rng.range(-0.2, 0.2);
             let v = (self.eye.right * a.cos() + self.eye.up * a.sin()) * self.rng.range(0.16, 0.34);
             let size = self.rng.range(0.012, 0.024);
-            self.add(Mote { look: Look::Star, v, size, grow: -size, life: 0.6, front: true, glow: 0.8, color: [1.0, 0.97, 0.8, 1.0], turn: a, ..mote(Way::Drift, on) });
+            self.add(Mote { look: Look::Star, v, size, grow: -size, life: 0.6, front: true, glow: 0.0, color: tint(0x6b4a24, 0.9), turn: a, ..mote(Way::Drift, on) });
         }
         let (x, y, z) = (at.x * R + C, at.z * R + C, at.y * RZ + CZ);
-        let scare = |pos: &[f32; 3], vel: &mut [f32; 3], sleep: &mut f32| {
+        let scare = |id: f64, pos: &[f32; 3], vel: &mut [f32; 3], sleep: &mut f32| -> bool {
+            let nerve = Nature::of(id).nerve();
             let d = [pos[0] - x, pos[1] - y, (pos[2] - z) * 0.5];
             let l = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt().max(1.0);
             if l < 70.0 {
                 *sleep = -2.0; // wide awake for a few seconds
                 for (v, d) in vel.iter_mut().zip(d) {
-                    *v += d / l * (70.0 - l) * 1.1;
+                    *v += d / l * (70.0 - l) * 1.1 * nerve;
                 }
             }
+            l < 70.0
         };
-        sim.krill.iter_mut().for_each(|k| scare(&k.pos, &mut k.vel, &mut k.sleep));
-        sim.bugs.iter_mut().for_each(|b| scare(&b.pos, &mut b.vel, &mut b.sleep));
+        // Most dislike it. The curious come over to see who is there.
+        for k in &mut sim.krill {
+            if scare(k.lifespan, &k.pos, &mut k.vel, &mut k.sleep) {
+                k.temper.knock(Nature::of(k.lifespan));
+            }
+        }
+        for b in &mut sim.bugs {
+            if scare(b.lifespan, &b.pos, &mut b.vel, &mut b.sleep) {
+                b.temper.knock(Nature::of(b.lifespan));
+            }
+        }
         true
+    }
+
+    /// Let a treat fall into the globe at a picture point. False if it missed.
+    pub fn toss(&mut self, px: f32, py: f32, treat: Treat, sim: &Sim) -> bool {
+        let Some(q) = self.ground(px, py) else { return false };
+        let level = Self::level_y(sim);
+        let wet = self.floor(vec3(q.x, 0.0, q.y)) < level - 0.02;
+        let p = vec3(q.x, level.max(self.floor(vec3(q.x, 0.0, q.y))) + 0.22, q.y);
+        let p = p.clamp_length_max(0.90);
+        self.morsels.push(Morsel { treat, p, bites: 4, age: 0.0, wet });
+        true
+    }
+    /// The spot of the nearest treat that an animal can smell and reach.
+    fn smell(&self, pos: [f32; 3], wet: bool) -> Option<[f32; 3]> {
+        let spot = |m: &Morsel| [m.p.x * R + C, m.p.z * R + C, m.p.y * RZ + CZ];
+        let far = |s: &[f32; 3]| (s[0] - pos[0]).hypot(s[1] - pos[1]);
+        self.morsels.iter().filter(|m| m.wet == wet).map(spot).filter(|s| far(s) < SCENT).min_by(|a, b| far(a).total_cmp(&far(b)))
+    }
+    /// Treats sink, get eaten, and dissolve in the end.
+    fn serve(&mut self, sim: &mut Sim, dt: f32) {
+        let mut morsels = std::mem::take(&mut self.morsels);
+        let level = Self::level_y(sim);
+        morsels.retain_mut(|m| {
+            m.age += dt;
+            let rest = self.floor(m.p) + 0.012;
+            let was = m.p.y;
+            m.p.y = (m.p.y - dt * if m.p.y < level { 0.075 } else { 0.5 }).max(rest);
+            if was > level && m.p.y <= level && m.wet {
+                self.splash(vec3(m.p.x, level, m.p.z), 5, 0.6);
+                self.ripples.push((vec2(m.p.x, m.p.z), 0.0, 0.8));
+            }
+            let near = |p: [f32; 3], on: bool| on && to_globe(p).distance(m.p) < 0.085;
+            let eager = |t: f64| t < 0.35 || m.age > 1.5;
+            let guest = if m.wet {
+                sim.krill.iter().find(|k| near(k.pos, k.placed && k.sleep < 0.4) && eager(k.temper.buzz.abs())).map(|k| k.lifespan)
+            } else {
+                sim.bugs.iter().find(|b| near(b.pos, b.placed && b.sleep < 0.4) && eager(b.temper.buzz.abs())).map(|b| b.lifespan)
+            };
+            if let Some(id) = guest.filter(|_| m.age > 0.6) {
+                // One mouthful at a time, so that others get their share.
+                self.treat(id, m.treat, sim);
+                m.bites -= 1;
+                m.age = m.age.min(FRESH - 8.0) - 0.4;
+                let away = |v: &mut [f32; 3], p: [f32; 3]| {
+                    let d = (to_globe(p) - m.p).normalize_or_zero();
+                    (v[0], v[1]) = (v[0] + d.x * 46.0, v[1] + d.z * 46.0);
+                };
+                sim.krill.iter_mut().filter(|k| k.lifespan == id).for_each(|k| away(&mut k.vel, k.pos));
+                sim.bugs.iter_mut().filter(|b| b.lifespan == id).for_each(|b| away(&mut b.vel, b.pos));
+            }
+            m.bites > 0 && m.age < FRESH
+        });
+        self.morsels = morsels;
+    }
+    /// One animal eats a treat, and shows what it thinks of it.
+    pub fn treat(&mut self, id: f64, treat: Treat, sim: &mut Sim) -> Option<bool> {
+        let liked = sim.feed(id, treat)?;
+        let pos = sim.krill.iter().find(|k| k.lifespan == id).map(|k| k.pos).or_else(|| sim.bugs.iter().find(|b| b.lifespan == id).map(|b| b.pos))?;
+        let at = to_globe(pos) + Vec3::Y * 0.04;
+        for i in 0..if liked { 5 } else { 1 } {
+            let v = self.eye.right * self.rng.range(-0.05, 0.05) + Vec3::Y * self.rng.range(0.05, 0.11);
+            let look = if liked { Look::Heart } else { Look::Cloud };
+            let color = if liked { tint([0xb8483e, 0xc9694c, 0xa83a48][i % 3], 1.0) } else { tint(0xa9a598, 1.0) };
+            let life = 1.5 + 0.2 * i as f32 + self.rng.f() * 0.4;
+            self.add(Mote { look, v, size: if liked { 0.014 } else { 0.022 }, grow: 0.004, life, color, ..mote(Way::Drift, at) });
+        }
+        for _ in 0..6 {
+            let v = vec3(self.rng.range(-0.06, 0.06), self.rng.range(0.0, 0.05), self.rng.range(-0.06, 0.06));
+            self.add(Mote { look: Look::Drop, v, size: 0.0045, life: 0.9, color: tint(treat.colour(), 1.0), ..mote(Way::Drift, at - Vec3::Y * 0.03) });
+        }
+        Some(liked)
     }
 
     fn add(&mut self, m: Mote) {
@@ -441,7 +562,7 @@ impl Scene {
             let out = self.rng.range(0.03, 0.13) * strength;
             let v = vec3(a.cos() * out, self.rng.range(0.16, 0.42) * strength.sqrt(), a.sin() * out);
             let size = self.rng.range(0.004, 0.009);
-            self.add(Mote { look: Look::Drop, v, size, life: 1.6, color: [0.80, 0.98, 0.96, 0.95], ..mote(Way::Splash, at + Vec3::Y * 0.006) });
+            self.add(Mote { look: Look::Drop, v, size, life: 1.6, color: tint(0xb4d0c8, 0.95), ..mote(Way::Splash, at + Vec3::Y * 0.006) });
         }
     }
 
@@ -463,7 +584,7 @@ impl Scene {
                 Flourish::Hatch if wet => {
                     let at = p + Vec3::Y * 0.03;
                     let v = Vec3::Y * self.rng.range(0.05, 0.14);
-                    let color = if i % 2 == 0 { tint(0xffb59c, 1.0) } else { tint(0xfff0c4, 1.0) };
+                    let color = if i % 2 == 0 { tint(0xd98a6c, 1.0) } else { tint(0xe9cf8a, 1.0) };
                     let life = self.rng.range(1.0, 2.4);
                     self.add(Mote { look: Look::Star, v, size: size * 1.4, grow: -size, life, glow: 0.75, spin: 1.2, color, ..mote(Way::Drift, at) });
                     self.bubble(at);
@@ -473,13 +594,13 @@ impl Scene {
                     if at.length() < 0.9 {
                         self.ripples.push((q, 0.2, 0.5));
                         let v = vec3(-q.x * 0.1, self.rng.range(0.25, 0.5), -q.y * 0.1);
-                        self.add(Mote { look: Look::Drop, v, size: size * 0.6, life: 2.0, color: tint(0x9ccf4a, 0.95), ..mote(Way::Splash, at) });
+                        self.add(Mote { look: Look::Drop, v, size: size * 0.6, life: 2.0, color: tint(0x84963e, 0.95), ..mote(Way::Splash, at) });
                     }
                 }
                 Flourish::Prune if !wet => {
                     let v = vec3(self.rng.range(-0.1, 0.1), self.rng.range(0.10, 0.28), self.rng.range(-0.1, 0.1));
                     let (turn, spin) = (self.rng.f() * TAU, self.rng.range(-3.0, 3.0));
-                    let color = if i % 2 == 0 { tint(0x8fd25c, 1.0) } else { tint(0x4ba85a, 1.0) };
+                    let color = if i % 2 == 0 { tint(0x8ba65a, 1.0) } else { tint(0x5c8250, 1.0) };
                     self.add(Mote { look: Look::Leaf, v, size: size * 1.2, life: 4.0, turn, spin, color, ..mote(Way::Flutter, p + Vec3::Y * 0.08) });
                 }
                 _ => (),
@@ -490,7 +611,7 @@ impl Scene {
     fn bubble(&mut self, at: Vec3) {
         let size = self.rng.range(0.005, 0.015) * if self.rng.f() > 0.85 { 1.6 } else { 1.0 };
         let v = Vec3::Y * self.rng.range(0.13, 0.22);
-        self.add(Mote { look: Look::Bubble, v, size, life: 12.0, color: [0.88, 1.0, 0.99, 0.95], turn: self.rng_turn(), ..mote(Way::Bubble, at) });
+        self.add(Mote { look: Look::Bubble, v, size, life: 12.0, color: tint(0xe4eee6, 0.95), turn: self.rng_turn(), ..mote(Way::Bubble, at) });
     }
     fn rng_turn(&self) -> f32 {
         (self.time * 91.7).fract() * TAU
@@ -500,6 +621,7 @@ impl Scene {
     pub fn animate(&mut self, sim: &mut Sim, dt: f32, speed: f32) {
         self.time += dt;
         let level = Self::level(sim);
+        self.pond_top = level;
         // At high speed the lamp would strobe, so ease towards the daily mean.
         let target = if speed > 3.0 { sim.ctl.light * (0.4 + 0.6 * sim.ctl.day_len) } else { sim.light_now } as f32;
         self.glow += (target - self.glow) * (dt * 1.8).min(1.0);
@@ -523,7 +645,7 @@ impl Scene {
         let gasping = sim.oxygen() < 0.4;
         // In time-lapse the nights flash by, so everyone stays up.
         let naps = speed < 4.0;
-        let beds: Vec<bool> = sim.krill.iter().map(|k| naps && !gasping && sim.bedtime(false, k.lifespan)).collect();
+        let beds: Vec<bool> = sim.krill.iter().map(|k| naps && !gasping && (sim.bedtime(false, k.lifespan) || k.temper.buzz < -0.45)).collect();
         for (k, bed) in sim.krill.iter_mut().zip(beds) {
             let goal = bed as u8 as f32;
             k.sleep = if k.placed { k.sleep + (goal - k.sleep).clamp(-dt * 0.7, dt * 0.5) } else { goal };
@@ -532,10 +654,28 @@ impl Scene {
         let parched = sim.moisture() < 0.3;
         // Cold makes insects sluggish.
         let vigour = ((sim.temp as f32 - 6.0) / 14.0).clamp(0.15, 1.2);
-        let beds: Vec<bool> = sim.bugs.iter().map(|b| naps && sim.bedtime(b.kind == BugKind::Firefly, b.lifespan)).collect();
+        let beds: Vec<bool> = sim.bugs.iter().map(|b| naps && (sim.bedtime(b.kind == BugKind::Firefly, b.lifespan) || b.temper.buzz < -0.45)).collect();
         for (b, bed) in sim.bugs.iter_mut().zip(beds) {
             self.roam(b, level, vigour, bed, parched, dt, &mut rng);
+            if b.kind == BugKind::Worm && b.placed && b.sleep < 0.5 {
+                let p = to_globe(b.pos);
+                if at_glass(p) {
+                    self.burrows.dig_glass(p + Vec3::Y * 0.008, 0.0125);
+                } else {
+                    self.burrows.dig_top(vec2(p.x, p.z), 0.011);
+                }
+            }
         }
+        self.burrows.crumble(dt);
+        // Damp soil fills the tunnels, from the bottom up.
+        let damp = sim.moisture() as f32;
+        let full = Self::level_y(sim);
+        let want = -0.70 + (full + 0.70) * smooth(0.22, 0.66, damp) + 0.34 * smooth(0.42, 0.92, damp);
+        self.flood += (want - self.flood).clamp(-dt * 0.05, dt * 0.05);
+        if self.time <= dt * 1.5 {
+            self.flood = want;
+        }
+        self.serve(sim, dt);
         self.rng = rng;
         self.turn_heads(sim, dt);
         self.breathe(sim, dt);
@@ -567,12 +707,20 @@ impl Scene {
         // Each krill wanders at its own changing pace, with a dart now and then,
         // and rises to gasp when air is short.
         let own = k.lifespan as f32;
-        let pace = 23.0 + 18.0 * noise(own * 3.0, self.time * 0.25);
-        let dart = 1.0 + 2.2 * (1.0 - sleep) * smooth(0.80, 0.90, noise(own * 5.0 + 40.0, self.time * 0.9));
+        let nature = Nature::of(k.lifespan);
+        let spirit = spirited(&k.temper, nature);
+        let pace = (23.0 + 18.0 * noise(own * 3.0, self.time * 0.25)) * spirit;
+        let restless = if nature == Nature::Playful || k.temper.buzz > 0.3 { 0.14 } else { 0.0 };
+        let dart = 1.0 + 2.2 * (1.0 - sleep) * smooth(0.80 - restless, 0.90 - restless, noise(own * 5.0 + 40.0, self.time * 0.9));
         let speed = pace * dart * if gasping { 0.5 } else { 1.0 } * (1.0 - 0.95 * sleep);
         let a = (noise(own * 7.0, self.time * 0.16) * 3.0 + own) * TAU;
         let lift = if gasping { (level - 4.0 - k.pos[2]) * 1.2 } else { (noise(own * 9.0, self.time * 0.30) - 0.5) * 44.0 };
         let mut want = [a.cos() * speed, a.sin() * speed, lift];
+        if let Some(s) = self.smell(k.pos, true).filter(|_| !gasping && sleep < 0.3) {
+            let d = [0, 1, 2].map(|i| s[i] + if i == 2 { 4.0 } else { 0.0 } - k.pos[i]);
+            let far = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt().max(1.0);
+            want = d.map(|v| v / far * (far * 2.5).min(46.0));
+        }
         // Turn back towards open water before reaching the glass or the bank.
         let ahead = [0, 1, 2].map(|i| k.pos[i] + k.vel[i] * 0.7);
         let meant = [0, 1, 2].map(|i| k.pos[i] + want[i] * 0.4);
@@ -686,7 +834,8 @@ impl Scene {
         let a = (noise(own * 7.0, b.phase * if flies { 0.35 } else { 0.22 }) * 3.0 + own) * TAU;
         // Beetles walk a little, then stop to chew.
         let sleep = b.sleep.max(0.0);
-        let pace = vigour * if flies { 14.0 } else if worm { 3.4 } else if noise(own, b.phase * 0.4) > 0.45 { 5.0 } else { 0.0 };
+        let spirit = spirited(&b.temper, Nature::of(b.lifespan));
+        let pace = vigour * spirit * if flies { 14.0 } else if worm { 3.4 } else if noise(own, b.phase * 0.4) > 0.45 { 5.0 } else { 0.0 };
         b.phase += dt * vigour * (1.0 - sleep);
         let mut want = [a.cos() * pace, a.sin() * pace, 0.0];
         if flies {
@@ -698,13 +847,23 @@ impl Scene {
                 want[1] -= 3.0;
             }
         }
+        let treat = self.smell(b.pos, false).filter(|_| sleep < 0.3);
+        if let Some(s) = treat {
+            let d = [s[0] - b.pos[0], s[1] - b.pos[1], s[2] + 6.0 - b.pos[2]];
+            let far = d[0].hypot(d[1]).max(1.0);
+            let pace = (far * 1.8).min(if flies { 24.0 } else if worm { 7.0 } else { 13.0 }) * vigour;
+            want = [d[0] / far * pace, d[1] / far * pace, if flies { d[2] * 1.2 } else { 0.0 }];
+        }
         let mut goal = 0.0;
         let mut drowse = 0.5;
-        if bedtime && b.sleep >= 0.0 && worm {
+        if treat.is_some() && b.sleep <= 0.0 {
+            // Nothing puts off bedtime like a treat.
+        } else if bedtime && b.sleep >= 0.0 && worm {
             goal = 1.0;
             want = [0.0; 3];
         } else if bedtime && b.sleep >= 0.0 {
-            // Off to bed: beetles under the nearest fern, fireflies up on one.
+            // Off to bed: in a castle if there is one, or else beetles go under
+            // the nearest fern and fireflies up on one.
             goal = 1.0;
             let spot = self.perch(b, flies);
             let d = [spot[0] - b.pos[0], spot[1] - b.pos[1], if flies { spot[2] - b.pos[2] } else { 0.0 }];
@@ -827,9 +986,43 @@ impl Scene {
         true
     }
 
+    /// The castle an insect has chosen as its bedroom, and its gate.
+    fn lodging(&self, b: &Bug) -> Option<(usize, Vec2)> {
+        let own = (b.lifespan * 5.3).fract();
+        if b.kind == BugKind::Worm || own > 0.75 {
+            return None; // some like to sleep rough
+        }
+        let dry = |t: &Trinket| t.item == Item::Castle && self.land.base(t.at) > (self.pond_top - CZ) / RZ;
+        let halls: Vec<usize> = (0..self.land.trinkets.len()).filter(|i| dry(&self.land.trinkets[*i])).collect();
+        let i = *halls.get((own * 40.0) as usize % halls.len().max(1))?;
+        let t = &self.land.trinkets[i];
+        Some((i, t.at + vec2(t.turn.sin(), t.turn.cos()) * (t.item.info().foot + 0.012)))
+    }
+    /// How far an insect has gone in through the gate, and which castle it is.
+    fn indoors(&self, b: &Bug) -> Option<(usize, Vec2, f32)> {
+        let (i, gate) = self.lodging(b)?;
+        let here = vec2((b.pos[0] - C) / R, (b.pos[1] - C) / R);
+        (here.distance(gate) < 0.075 && b.sleep > 0.0).then(|| (i, gate, smooth(0.15, 0.85, b.sleep)))
+    }
+    /// How many insects are asleep in a castle.
+    pub fn lodgers(&self, castle: usize, sim: &Sim) -> usize {
+        sim.bugs.iter().filter(|b| self.indoors(b).is_some_and(|d| d.0 == castle && d.2 > 0.5)).count()
+    }
+    pub fn at_home(&self, b: &Bug) -> bool {
+        self.indoors(b).is_some_and(|d| d.2 > 0.5)
+    }
+
     /// Where an insect goes to sleep.
     fn perch(&self, b: &Bug, flies: bool) -> [f32; 3] {
-        let ferns: Vec<_> = self.land.ferns.iter().filter(|f| !self.land.covered(f.0)).collect();
+        if let Some((_, q)) = self.lodging(b) {
+            let g = self.land.base(q) * RZ + CZ;
+            return [q.x * R + C, q.y * R + C, if flies { g + 5.5 } else { g }];
+        }
+        let mut ferns: Vec<_> = self.land.ferns.iter().filter(|f| !self.land.covered(f.0)).collect();
+        // Only ferns have fronds to sit on.
+        if flies && ferns.iter().any(|f| species::bank(f.0) == Form::Fern) {
+            ferns.retain(|f| species::bank(f.0) == Form::Fern);
+        }
         if ferns.is_empty() {
             return b.pos;
         }
@@ -919,7 +1112,25 @@ impl Scene {
             if at.length() < 0.90 {
                 let v = Vec3::Y * 0.055 + self.eye.right * self.rng.range(0.005, 0.03);
                 let turn = self.rng.range(-0.25, 0.25);
-                self.add(Mote { look: Look::Zed, v, size: 0.010, grow: 0.016, life: 2.4, glow: 0.6, color: [0.86, 0.94, 1.0, 0.9], turn, ..mote(Way::Drift, at) });
+                self.add(Mote { look: Look::Zed, v, size: 0.010, grow: 0.016, life: 2.4, glow: 0.0, color: tint(0x4a4f5c, 0.95), turn, ..mote(Way::Drift, at) });
+            }
+        }
+        // Now and then an animal shows how it feels.
+        let n = sim.krill.len() + sim.bugs.len();
+        if n > 0 && self.rng.f() < dt * n as f32 * 0.05 {
+            let i = (self.rng.f() * n as f32) as usize % n;
+            let (pos, mood, up) = match sim.krill.get(i) {
+                Some(k) => (k.pos, k.temper.mood, k.sleep < 0.3),
+                None => {
+                    let b = &sim.bugs[i - sim.krill.len()];
+                    (b.pos, b.temper.mood, b.sleep < 0.3)
+                }
+            };
+            let (at, v) = (to_globe(pos) + Vec3::Y * 0.045, Vec3::Y * 0.045);
+            if up && mood > 0.74 {
+                self.add(Mote { look: Look::Heart, v, size: 0.010, grow: 0.005, life: 1.8, color: tint(0xb8483e, 0.95), ..mote(Way::Drift, at) });
+            } else if up && mood < 0.28 {
+                self.add(Mote { look: Look::Cloud, v: v * 0.2, size: 0.019, grow: 0.003, life: 3.0, color: tint(0xa9a598, 0.95), ..mote(Way::Drift, at) });
             }
         }
         for p in sim.deaths.drain(..) {
@@ -937,7 +1148,7 @@ impl Scene {
             let at = vec3(q.x * 0.75, self.rng.range(0.50, 0.80), q.y * 0.75);
             if at.length() < 0.86 && self.land.field(vec2(at.x, at.z)) < 0.5 {
                 let size = self.rng.range(0.007, 0.012);
-                self.add(Mote { look: Look::Streak, v: Vec3::Y * -0.55, size, life: 4.0, color: [0.78, 0.96, 1.0, 0.75], ..mote(Way::Drop, at) });
+                self.add(Mote { look: Look::Streak, v: Vec3::Y * -0.55, size, life: 4.0, color: tint(0x7d979c, 0.85), ..mote(Way::Drop, at) });
             }
         }
         if self.rng.f() < mist * dt * 5.0 {
@@ -959,7 +1170,7 @@ impl Scene {
             let (q, size) = self.land.ferns[(self.rng.f() * self.land.ferns.len() as f32) as usize % self.land.ferns.len()];
             let at = vec3(q.x + self.rng.range(-0.1, 0.1), self.land.base(q) + 0.16 * size * self.grown[0], q.y + self.rng.range(-0.1, 0.1));
             if at.length() < 0.9 {
-                let color = tint([[0xffb3c4, 0xfff0ea, 0xff9d90], [0x8fd25c, 0xb9d860, 0x63b45a]][kind][n], 1.0);
+                let color = tint([[0xd99aa0, 0xf3e3d6, 0xc97a6c], [0x8ba65a, 0xa8ab5e, 0x6b8f56]][kind][n], 1.0);
                 let size = if kind == 0 { 0.012 } else { 0.017 };
                 self.add(Mote { look: Look::Leaf, v: Vec3::Y * -0.09, size, life: 14.0, turn, spin, color, ..mote(Way::Flutter, at) });
             }
@@ -1087,6 +1298,7 @@ impl Scene {
             eye: self.eye,
             glow: self.glow,
             level,
+            soil: (self.flood, wet),
             bloom: ((sim.algae as f32 - 10.0) / 36.0).clamp(0.0, 1.0),
             rot: (sim.detritus as f32 / 34.0).min(0.6),
             wilt: smooth(0.27, 0.20, wet).max(smooth(0.94, 0.98, wet)),
@@ -1116,18 +1328,28 @@ impl Scene {
             let p = to_globe(b.pos);
             let nap = b.sleep.max(0.0);
             let lids = self.lids(b.lifespan, nap);
-            let grown = 0.7 + 0.3 * smooth(0.05, 0.22, b.mass as f32);
+            let mut grown = 0.7 + 0.3 * smooth(0.05, 0.22, b.mass as f32);
+            let mut p = p;
+            if let Some((i, gate, k)) = self.indoors(b) {
+                // It walks in through the gate and is lost to sight.
+                let q = gate.lerp(self.land.trinkets[i].at, 0.62);
+                p = p.lerp(vec3(q.x, self.land.base(gate) + 0.012, q.y), k);
+                if k > 0.97 {
+                    continue;
+                }
+                grown *= 1.0 - 0.6 * k;
+            }
             if b.kind == BugKind::Worm {
                 let pane = at_glass(p);
                 f.worms.push(Creature { pos: [p.x, p.y, p.z, worm_size(b)], dir: [d.x, d.y * if pane { 1.0 } else { 0.5 }, d.z, b.phase], tint: [1.0 - smooth(0.2, 0.75, b.health as f32), 4.0 + 0.45 * hue(&b.genes), pane as u8 as f32, lids] });
             } else if b.kind == BugKind::Beetle {
                 f.beetles.push(Creature { pos: [p.x, p.y - 0.002, p.z, 0.062 * grown], dir: [d.x, 0.0, d.z, b.phase], tint: [0.0, 1.0, hue(&b.genes), lids] });
             } else {
-                let on = lantern(b) * (0.15 + 0.85 * dark) * (1.0 - nap);
+                let on = lantern(b) * (0.15 + 0.85 * dark) * (1.0 - nap) * (0.55 + 0.6 * b.temper.mood as f32);
                 f.fireflies.push(Creature { pos: [p.x, p.y, p.z, 0.050 * grown], dir: [d.x, d.y * 0.4, d.z, b.phase], tint: [0.0, 2.5 + 0.45 * hue(&b.genes), on, lids] });
                 if on > 0.05 {
                     let at = p - d * 0.01;
-                    f.sparks[2].push(Spark::new(Look::Glow, at, 0.10, [0.80, 1.0, 0.30, 0.85 * on * dark], 0.0, 1.0, 1.0));
+                    f.sparks[2].push(Spark::new(Look::Glow, at, 0.10, [0.95, 0.95, 0.35, 0.80 * on * dark], 0.0, 1.0, 1.0));
                     f.sparks[2].push(Spark::new(Look::Glow, at, 0.035, [1.0, 1.0, 0.75, on * dark], 0.0, 1.0, 1.0));
                     f.flies.push(at.extend(0.95 * on * dark));
                 }
@@ -1135,6 +1357,20 @@ impl Scene {
         }
         // Only a few can light their surroundings: the brightest.
         f.flies.sort_by(|a, b| b.w.total_cmp(&a.w));
+
+        // Treats: a crumb with a shine, and the smell of it curling away.
+        for m in &self.morsels {
+            let size = 0.010 + 0.0035 * m.bites as f32;
+            let fade = smooth(FRESH, FRESH - 4.0, m.age);
+            let layer = if m.p.y < level { 1 } else { 2 };
+            f.sparks[layer].push(Spark::new(Look::Drop, m.p + Vec3::Y * size * 0.7, size * 1.16, tint(0x2b1d13, fade), 0.0, 1.0, 0.0));
+            f.sparks[layer].push(Spark::new(Look::Drop, m.p + Vec3::Y * size * 0.7 + self.eye.view * 0.004, size, tint(m.treat.colour(), fade), 0.0, 1.0, 0.0));
+            for i in 0..3 {
+                let t = (self.time * 0.35 + i as f32 / 3.0).fract();
+                let at = m.p + Vec3::Y * (0.03 + 0.09 * t) + self.eye.right * 0.012 * (t * 9.0 + i as f32).sin();
+                f.sparks[layer].push(Spark::new(Look::Puff, at, 0.012 + 0.016 * t, tint(m.treat.colour(), 0.5 * fade * (t * PI).sin()), 0.0, 1.0, 0.0));
+            }
+        }
 
         self.ambient(sim, level, dark, &mut f);
         for m in &self.motes {
@@ -1172,8 +1408,8 @@ impl Scene {
         let t = self.time;
         let day = 1.0 - dark;
         // Light falls from the lamp, with dust turning in it.
-        f.sparks[2].push(Spark::new(Look::Beam, vec3(0.0, 0.28, 0.0), 0.62, [1.0, 0.95, 0.76, 0.24 * day * self.glow.min(1.0)], 0.0, 1.0, 1.0));
-        f.sparks[3].push(Spark::new(Look::Glow, vec3(0.0, 0.89, 0.0) + self.eye.view * 0.4, 0.42, [1.0, 0.94, 0.74, 0.34 * day], 0.0, 0.5, 1.0));
+        f.sparks[2].push(Spark::new(Look::Beam, vec3(0.0, 0.28, 0.0), 0.62, [1.0, 0.95, 0.76, 0.030 * day * self.glow.min(1.0)], 0.0, 1.0, 1.0));
+        f.sparks[3].push(Spark::new(Look::Glow, vec3(0.0, 0.89, 0.0) + self.eye.view * 0.4, 0.42, [1.0, 0.94, 0.74, 0.07 * day], 0.0, 0.5, 1.0));
         for i in 0..70 {
             let (a, b, c) = (pick(i, 1), pick(i, 2), pick(i, 3));
             let turn = a * TAU + t * 0.05 * (0.5 + b);
@@ -1187,8 +1423,12 @@ impl Scene {
             }
         }
         // Castle windows spill a little light after dark.
-        for t in self.land.trinkets.iter().filter(|t| t.item == Item::Castle && dark > 0.02) {
-            let p = vec3(t.at.x, self.land.base(t.at) + 0.08, t.at.y) + self.eye.view * 0.10;
+        for t in self.land.trinkets.iter().filter(|t| matches!(t.item, Item::Castle | Item::Lighthouse | Item::DivingBell) && dark > 0.02) {
+            let high = match t.item {
+                Item::Lighthouse => 0.19,
+                _ => 0.08,
+            };
+            let p = vec3(t.at.x, self.land.base(t.at) + high, t.at.y) + self.eye.view * 0.10;
             let flicker = 0.92 + 0.08 * (t.turn * 50.0 + self.time * 5.0).sin();
             f.sparks[if p.y < level { 1 } else { 2 }].push(Spark::new(Look::Glow, p, 0.24, [1.0, 0.74, 0.34, 0.42 * dark * flicker], 0.0, 1.0, 1.0));
         }
@@ -1202,7 +1442,7 @@ impl Scene {
             if g < level - 0.03 {
                 let p = vec3(x, g + 0.015 + (level - g - 0.025) * (0.5 + 0.5 * (c * 40.0 + t * 0.10).sin()), z);
                 if p.length() < 0.96 {
-                    let color = if i % 3 == 0 { tint(0xc2e860, 0.85) } else { tint(0x7cc455, 0.8) };
+                    let color = if i % 3 == 0 { tint(0x8f9c3c, 0.85) } else { tint(0x63803a, 0.8) };
                     f.sparks[1].push(Spark::new(Look::Drop, p, 0.0032 + 0.0036 * c, color, 0.0, 1.0, 0.1));
                 }
             }
@@ -1237,9 +1477,9 @@ impl Scene {
                 let turn = t * (c - 0.5) * 2.2 + a * TAU;
                 let n = i % 3;
                 let (look, color, size) = match kind {
-                    0 => (Look::Leaf, tint([0xffb3c4, 0xfff0ea, 0xff9d90][n], 0.75), 0.017),
-                    1 => (Look::Leaf, tint([0xf09a3a, 0xc9503f, 0xe8b84a][n], 0.80), 0.026),
-                    _ => (if n == 0 { Look::Flake } else { Look::Glow }, [0.90, 0.96, 1.0, 0.75], 0.015),
+                    0 => (Look::Leaf, tint([0xd99aa0, 0xeccfc6, 0xc97a6c][n], 0.85), 0.017),
+                    1 => (Look::Leaf, tint([0xb9803e, 0x99513a, 0xc2a04e][n], 0.90), 0.026),
+                    _ => (if n == 0 { Look::Flake } else { Look::Glow }, if n == 0 { tint(0x8a93a0, 0.85) } else { [1.0, 1.0, 0.98, 0.95] }, 0.015),
                 };
                 let size = size * (0.6 + 0.8 * c) * if close { 1.7 } else { 1.0 };
                 let stretch = if look == Look::Leaf { 1.0 - 0.5 * (t * (0.8 + c) + b * 30.0).sin().abs() } else { 1.0 };
@@ -1259,6 +1499,10 @@ fn worm_size(b: &Bug) -> f32 {
 fn krill_size(k: &Krill) -> f32 {
     // Thrifty strains stay slighter.
     (0.048 + 0.085 * smooth(0.02, 0.34, k.mass as f32)) * (1.0 - 0.16 * k.genes.lean as f32)
+}
+/// How lively an animal's temper makes it.
+fn spirited(t: &Temper, nature: Nature) -> f32 {
+    nature.pace() * (0.80 + 0.40 * t.mood as f32) * (1.0 + 0.7 * (t.buzz as f32).max(0.0))
 }
 /// The colour of a strain: -1 for the coldest kind, 1 for the warmest.
 fn hue(g: &Genes) -> f32 {
@@ -1339,6 +1583,75 @@ mod tests {
         }
         println!("worms: {pane} at the glass, {top} in the bank, {hidden} of those under");
         assert!(pane * 5 > top && top * 5 > pane && hidden * 10 > top && hidden * 10 < top * 9);
+    }
+
+    #[test]
+    fn treats_are_found_and_eaten() {
+        for seed in 0..4 {
+            let mut sim = Sim::new(seed);
+            let mut sc = Scene::new(seed);
+            sim.day = 2.4;
+            (0..60).for_each(|_| sc.animate(&mut sim, 1.0 / 60.0, 1.0));
+            let was = sim.spirits();
+            for (x, y) in (0..90).map(|i| (60.0 + (i % 10) as f32 * 20.0, 60.0 + (i / 10) as f32 * 22.0)) {
+                sc.toss(x, y, Treat::Honey, &sim);
+            }
+            let n = sc.morsels.len();
+            let both = sc.morsels.iter().any(|m| m.wet) && sc.morsels.iter().any(|m| !m.wet);
+            assert!(n > 30 && both && !sc.toss(2.0, 2.0, Treat::Honey, &sim));
+            let before = sim.totals();
+            (0..1200).for_each(|_| sc.animate(&mut sim, 1.0 / 60.0, 1.0));
+            assert!(sim.spirits() > was + 0.25, "{seed}: {was} {}", sim.spirits());
+            before.iter().zip(sim.totals()).for_each(|(a, b)| assert!((a - b).abs() < 1e-9));
+            (0..4000).for_each(|_| sc.animate(&mut sim, 1.0 / 60.0, 1.0));
+            assert!(sc.morsels.is_empty());
+        }
+    }
+
+    #[test]
+    fn insects_sleep_in_the_castle() {
+        let mut slept = 0;
+        for seed in 0..6 {
+            let mut sim = Sim::new(seed);
+            let mut sc = Scene::new(seed);
+            sim.stock(crate::genes::Kind::Beetle, 6);
+            sc.animate(&mut sim, 1.0 / 60.0, 1.0);
+            let level = Scene::level_y(&sim);
+            let spots = (0..40 * 40).map(|i| vec2((i % 40) as f32, (i / 40) as f32) * 0.045 - 0.9);
+            let spot = spots.filter(|q| sc.land.base(*q) > level + 0.05).find_map(|q| sc.land.nearest(Item::Castle, q, None).filter(|p| sc.land.base(*p) > level + 0.04));
+            let Some(q) = spot else { continue };
+            sc.place(Item::Castle, q, None);
+            sim.day = 3.02;
+            (0..1500).for_each(|_| sc.animate(&mut sim, 1.0 / 60.0, 1.0));
+            let n = sc.lodgers(0, &sim);
+            let drawn = sc.frame(&sim).beetles.len();
+            let all = sim.bugs.iter().filter(|b| b.kind == BugKind::Beetle).count();
+            assert_eq!(all - drawn, n, "{seed}");
+            slept += n;
+            // Everyone is up and about by noon.
+            sim.day = 3.5;
+            (0..900).for_each(|_| sc.animate(&mut sim, 1.0 / 60.0, 1.0));
+            assert_eq!(sc.frame(&sim).beetles.len(), all);
+        }
+        println!("{slept} beetles slept in castles");
+        assert!(slept > 8, "{slept}");
+    }
+
+    #[test]
+    fn worms_leave_tunnels_that_flood() {
+        let mut sim = Sim::new(2);
+        let mut sc = Scene::new(2);
+        sim.stock(crate::genes::Kind::Worm, 8);
+        (0..3600).for_each(|_| sc.animate(&mut sim, 1.0 / 60.0, 1.0));
+        assert!(sc.burrows.to_text().contains("burrows") && sc.burrows.to_text().contains("furrows"));
+        let dry = {
+            sim.soil *= 0.15 / sim.moisture();
+            (0..1500).for_each(|_| sc.animate(&mut sim, 1.0 / 60.0, 1.0));
+            sc.frame(&sim).soil.0
+        };
+        sim.soil *= 0.9 / sim.moisture();
+        (0..1800).for_each(|_| sc.animate(&mut sim, 1.0 / 60.0, 1.0));
+        assert!(sc.frame(&sim).soil.0 > dry + 0.4);
     }
 
     #[test]

@@ -4,8 +4,8 @@
 use super::*;
 use crate::shop::{Item, Trinket};
 
-/// Finish for windows, which light up after dark.
-const WINDOW: f32 = 4.0;
+#[path = "curios.rs"]
+mod curios;
 
 const SAND: Vec3 = Vec3::new(0.95, 0.82, 0.62);
 const CREAM: Vec3 = Vec3::new(1.0, 0.94, 0.84);
@@ -68,7 +68,7 @@ impl Mesh {
             },
             |u, v, _| {
                 let band = (v * 4.0 + 0.2).fract() < 0.35;
-                let c = rgb(0xff9d86).lerp(CREAM, 0.5 + 0.5 * ((u - 0.5) * 2.5 * 17.0).cos());
+                let c = rgb(0xd99a80).lerp(CREAM, 0.5 + 0.5 * ((u - 0.5) * 2.5 * 17.0).cos());
                 if band { c.lerp(rgb(0xe9647a), 0.35) } else { c }
             },
         );
@@ -91,7 +91,7 @@ impl Mesh {
     }
 
     fn starfish(&mut self) {
-        for (at, size, turn, c) in [(vec3(-0.022, 0.010, 0.012), 0.052, 0.4, rgb(0xff8a4c)), (vec3(0.042, 0.008, -0.026), 0.034, 1.1, rgb(0xd86a9c))] {
+        for (at, size, turn, c) in [(vec3(-0.022, 0.010, 0.012), 0.052, 0.4, rgb(0xc7764a)), (vec3(0.042, 0.008, -0.026), 0.034, 1.1, rgb(0xa8607a))] {
             self.surface(
                 60,
                 12,
@@ -111,10 +111,10 @@ impl Mesh {
     }
 
     fn rocks(&mut self) {
-        self.pebble(vec3(-0.025, 0.030, -0.015), vec3(0.066, 0.058, 0.058), 3.0, rgb(0x8c9fb4));
-        self.pebble(vec3(0.050, 0.018, 0.010), vec3(0.044, 0.038, 0.042), 17.0, rgb(0xb79aa6));
+        self.pebble(vec3(-0.025, 0.030, -0.015), vec3(0.066, 0.058, 0.058), 3.0, rgb(0x8f9294));
+        self.pebble(vec3(0.050, 0.018, 0.010), vec3(0.044, 0.038, 0.042), 17.0, rgb(0xa8958c));
         self.pebble(vec3(-0.004, 0.012, 0.054), vec3(0.032, 0.025, 0.030), 31.0, rgb(0xc7b08e));
-        self.pebble(vec3(0.056, 0.006, 0.056), vec3(0.019, 0.015, 0.018), 44.0, rgb(0x8fb0a8));
+        self.pebble(vec3(0.056, 0.006, 0.056), vec3(0.019, 0.015, 0.018), 44.0, rgb(0x93a092));
     }
 
     fn driftwood(&mut self) {
@@ -138,7 +138,7 @@ impl Mesh {
     }
 
     fn chest(&mut self) {
-        let (wood, dark, gold) = (rgb(0xa8643c), rgb(0x5f3a30), rgb(0xffc94d));
+        let (wood, dark, gold) = (rgb(0x8f5f3c), rgb(0x57392a), rgb(0xd0a045));
         self.brick(vec3(0.0, 0.026, 0.0), vec3(0.066, 0.030, 0.042), wood);
         for x in [-0.046, 0.046] {
             self.brick(vec3(x, 0.027, 0.0), vec3(0.008, 0.032, 0.0445), gold);
@@ -177,7 +177,7 @@ impl Mesh {
             let a = i as f32 * 2.4;
             let r = 0.12 + 0.75 * (i as f32 / 16.0);
             let at = vec3(a.cos() * 0.048 * r, 0.074 - 0.012 * r, a.sin() * 0.028 * r);
-            let (size, c) = if i % 5 == 2 { (Vec3::splat(0.009), rgb(0xfff6f2)) } else if i % 7 == 3 { (Vec3::splat(0.009), rgb(0xe9647a)) } else { (vec3(0.011, 0.004, 0.011), rgb(0xffdd7a)) };
+            let (size, c) = if i % 5 == 2 { (Vec3::splat(0.009), rgb(0xfff6f2)) } else if i % 7 == 3 { (Vec3::splat(0.009), rgb(0xe9647a)) } else { (vec3(0.011, 0.004, 0.011), rgb(0xe0bd5e)) };
             self.ball(at, size, 8, shine, c);
         }
     }
@@ -198,7 +198,7 @@ impl Mesh {
         self.lathe(20, &[(r * 0.92, h), (r * 0.92, h + r * 0.45), (r * 1.14, h + r * 0.45), (0.001, top)], BODY, |u, y| {
             if y < h + r * 0.44 { SAND } else if (u * 10.0).fract() < 0.5 { roof } else { roof * 0.88 }
         });
-        self.ball(vec3(0.0, top, 0.0), Vec3::splat(r * 0.16), 8, Part { finish: SMOOTH, ..BODY }, rgb(0xffc94d));
+        self.ball(vec3(0.0, top, 0.0), Vec3::splat(r * 0.16), 8, Part { finish: SMOOTH, ..BODY }, rgb(0xd0a045));
         // Windows on every side.
         for a in [-0.5f32, 0.55, 1.6, 2.65, 3.7, 4.75] {
             let d = vec3(a.sin(), 0.0, a.cos());
@@ -218,9 +218,9 @@ impl Mesh {
                 let bump = 0.92 + 0.22 * noise(d.x * 2.4 + 9.0, d.z * 2.4 + 9.0);
                 (vec3(d.x * 0.142 * bump, -0.040 + d.y * 0.056, d.z * 0.128 * bump), vec3(0.0, -0.04, 0.0))
             },
-            |_, _, n| rgb(0x93a0ac) * (0.86 + 0.2 * n.y.max(0.0)),
+            |_, _, n| rgb(0x98948a) * (0.86 + 0.2 * n.y.max(0.0)),
         );
-        let (teal, coral) = (rgb(0x2f9fa6), rgb(0xe9645c));
+        let (teal, coral) = (rgb(0x58767c), rgb(0xa8543f));
         self.tower(vec3(0.0, 0.0, -0.022), 0.042, 0.135, coral);
         self.tower(vec3(-0.082, 0.0, 0.030), 0.025, 0.088, teal);
         self.tower(vec3(0.082, 0.0, 0.030), 0.025, 0.088, teal);
@@ -231,8 +231,8 @@ impl Mesh {
         for i in 0..6 {
             self.brick(vec3(-0.052 + i as f32 * 0.0208, 0.065, 0.040), vec3(0.0062, 0.0075, 0.011), SAND * 1.05);
         }
-        self.ball(vec3(0.0, 0.018, 0.047), vec3(0.023, 0.031, 0.012), 16, BODY, rgb(0xb98d66));
-        self.ball(vec3(0.0, 0.016, 0.051), vec3(0.017, 0.025, 0.011), 16, BODY, rgb(0x4a3038));
+        self.ball(vec3(0.0, 0.018, 0.047), vec3(0.029, 0.037, 0.012), 16, BODY, rgb(0xa58a66));
+        self.ball(vec3(0.0, 0.016, 0.051), vec3(0.023, 0.031, 0.011), 16, BODY, rgb(0x241a14));
         for x in [-0.044, 0.044] {
             self.ball(vec3(x, 0.034, 0.050), vec3(0.007, 0.011, 0.006), 10, Part { finish: WINDOW, ..BODY }, rgb(0x3b4a66));
         }
@@ -252,6 +252,16 @@ pub fn decoration(land: &Land, t: &Trinket) -> Mesh {
         Item::Driftwood => m.driftwood(),
         Item::Chest => m.chest(),
         Item::Castle => m.castle(),
+        Item::Moai => m.moai(),
+        Item::Shipwreck => m.shipwreck(),
+        Item::Temple => m.temple(),
+        Item::Amphora => m.amphora(),
+        Item::Anchor => m.anchor(),
+        Item::DivingBell => m.diving_bell(),
+        Item::Lighthouse => m.lighthouse(),
+        Item::Stones => m.stones(),
+        Item::Pyramid => m.pyramid(),
+        Item::Armillary => m.armillary(),
     }
     // Small things lie along the slope; buildings stand upright.
     let up = if t.item.info().solid { Vec3::Y } else { land.slope(t.at) };

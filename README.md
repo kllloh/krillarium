@@ -1,10 +1,10 @@
 # Krillarium
 
-A sealed cartoon globe of tiny krill, insects and plants. Nothing goes in and nothing comes out. Keep it in balance, or watch it fall silent.
+A sealed globe of tiny krill, insects and plants, drawn like a hand-coloured botanical plate from the 1700s. Nothing goes in and nothing comes out. Keep it in balance, or watch it fall silent.
 
 **[Play in your browser](https://kllloh.github.io/krillarium/)**
 
-![A glass globe, half pond and half mossy bank, with coral krill swimming among waterweed](docs/screenshot.png)
+![An engraved glass globe on a paper page: krill among pondweed and a shipwreck below, and ferns, foxgloves and a castle on the bank above](docs/screenshot.png)
 
 ## How it works
 
@@ -21,18 +21,44 @@ Carbon, oxygen, nutrients and water are never created or destroyed. They only mo
 
 A healthy tank earns pearls: 8 a day while thriving, 4 while stable and 2 while strained. Press **Shop** to spend them.
 
-| Decorations | Pearls | Upgrades | Pearls |
+| Curios | Pearls | Curios | Pearls |
 | --- | --- | --- | --- |
-| Shells | 8 | Power pump: 60% more oxygen | 40 |
-| Starfish | 12 | Compost: litter rots 50% faster | 45 |
-| Rocks | 18 | Soft lamp: no more scorching | 50 |
-| Driftwood | 30 | Thermostat: nights as warm as days | 60 |
-| Treasure chest | 50 | | |
-| Castle | 90 | | |
+| Shells | 8 | Standing stones | 45 |
+| Starfish | 12 | Diving bell | 55 |
+| Rocks | 18 | Easter Island head | 60 |
+| Driftwood | 30 | Pyramid | 70 |
+| Treasure chest | 50 | Roman temple | 85 |
+| Castle | 90 | Lighthouse | 100 |
+| Amphorae | 22 | Shipwreck | 120 |
+| Anchor | 28 | Armillary sphere | 130 |
 
-Choose a decoration, then click a spot for it, on land or under water. It snaps to the nearest place with room. Click it again later to move it or remove it for a full refund. Krill swim round the solid ones. Decorations do not change the ecosystem; upgrades do.
+| Upgrades | Pearls |
+| --- | --- |
+| Power pump: 60% more oxygen | 40 |
+| Compost: litter rots 50% faster | 45 |
+| Soft lamp: no more scorching | 50 |
+| Thermostat: nights as warm as days | 60 |
+
+Choose a curio, then click a spot for it, on land or under water. It snaps to the nearest place with room. Click it again later to move it or remove it for a full refund. Krill swim round the solid ones. Decorations do not change the ecosystem; upgrades do.
 
 The **Animals** page restocks the globe: 5 krill for 10 pearls, or 3 beetles, 3 fireflies or 3 worms for 8. The same weight of dead matter goes out as they come in, so the totals still hold. If the pond falls silent, buying krill can start it again.
+
+### Personality, mood and treats
+
+Every animal has a nature for life: bold, shy, greedy, lazy, playful, grumpy, gentle or curious. It sets how fast the animal moves, how it takes to a tap on the glass, and which treat it loves. Mood rises and falls with food, health and comfort. Hearts mean joy and a rain cloud means misery. Happy animals are livelier and breed sooner, and a cheerful globe earns up to 4 more pearls a day.
+
+| Treat | Pearls | What it does | Loved by |
+| --- | --- | --- | --- |
+| Berry | 2 | Lifts the spirits | Gentle, curious |
+| Honey | 4 | Lifts them most | Greedy, grumpy |
+| Camomile | 3 | Soothes, and brings on a nap | Shy, lazy |
+| Ginger | 3 | Sends them racing about | Bold, playful |
+
+Give one from an animal's card, or buy it on the **Supplies** page and click an animal, or any spot for up to four to share. A treat changes only mood, not food, so the sealed totals still hold.
+
+### Eggs
+
+Krill, beetles, fireflies and worms all leave resting eggs as they breed. Each kind has its own button showing how many are waiting.
 
 ### Evolution
 
@@ -65,7 +91,7 @@ Plants follow the ground: flooded ferns go and new ones root on dry earth, and w
 
 ### Day and night
 
-Krill and beetles are up by day and sleep at night. Krill sink towards the bottom and close their eyes; beetles tuck in by a fern. Worms sleep in their burrows. Fireflies sleep on the fronds by day and fly after dark. Each animal keeps slightly different hours, set by the lamp's day length, and its card says when it next sleeps or wakes. Tapping the glass wakes whoever is near. At 8x the nights pass too quickly to sleep, so everyone stays up. Sleep is for show: it does not change how much an animal eats.
+Krill and beetles are up by day and sleep at night. Krill sink towards the bottom and close their eyes; beetles tuck in by a fern. Worms sleep in their burrows. Fireflies sleep on the fronds by day and fly after dark. Put a castle on dry land and most of the beetles and fireflies will go in through its gate to sleep; its card counts who is inside. Each animal keeps slightly different hours, set by the lamp's day length, and its card says when it next sleeps or wakes. Tapping the glass wakes whoever is near. At 8x the nights pass too quickly to sleep, so everyone stays up. Sleep is for show: it does not change how much an animal eats.
 
 ### Seasons
 
@@ -74,6 +100,12 @@ A year lasts 48 days, 12 for each season, and it all happens outside the glass. 
 ### Worms
 
 Worms live in the bank. Some come up to the surface and go under again to feed, to sleep, or when the soil is dry. Others tunnel right against the glass: turn the globe round to the soil side to watch them.
+
+They leave tunnels and furrows behind them. Water fills these from the bottom up as the soil gets wetter, so more Mist floods more tunnels. Old ones slowly crumble.
+
+### Plants
+
+The bank grows male fern, plantain lily, horsetail, foxglove, pitcher plant and aloe, with moss, fly agaric and five wild flowers between them. The pond has pondweed, eelgrass, hornwort, water lilies and bulrushes. Click one for its Latin name. In the sums they count as ferns, moss and waterweed.
 
 ## Controls
 
@@ -84,9 +116,9 @@ Worms live in the bank. Some come up to the surface and go under again to feed, 
 | Air pump | Mixes oxygen into the pond. |
 | Mist | Moves pond water onto the soil. |
 | Minerals | Releases nutrients from stone. |
-| Skim algae | Buries a third of the algae on land. |
+| Skim | Buries a third of the algae on land. |
 | Prune | Cuts plants back and frees their nutrients. |
-| Hatch | Wakes dormant krill eggs. This is your second chance after a crash. |
+| Krill, Beetle, Firefly and Worm eggs | Wake up to 8 krill or 4 of the others. This is your second chance after a crash. |
 
 Click any krill, insect, worm, fern, waterweed, flower, mushroom or patch of moss to open its card: health, food, size, age and what it needs. Every animal has a Roman name that it keeps for life. The card follows it until you close it or it dies. Plants of one kind share their health and growth, and differ in size.
 
@@ -125,11 +157,11 @@ cargo build --release --target wasm32-unknown-unknown
 cp target/wasm32-unknown-unknown/release/krillarium.wasm docs/
 ```
 
-`docs/gl.js` is the browser loader from [miniquad](https://github.com/not-fl3/miniquad), and `docs/audio.js` comes from [quad-snd](https://github.com/not-fl3/quad-snd). The lettering is Fira Sans, under the [Open Font License](assets/FiraSans-License.txt).
+`docs/gl.js` is the browser loader from [miniquad](https://github.com/not-fl3/miniquad), and `docs/audio.js` comes from [quad-snd](https://github.com/not-fl3/quad-snd). The lettering is STIX General, under the [STIX Font License](assets/STIX-License.txt).
 
 ## The look
 
-Everything is 3D, built from code when the game starts: there are no image or model files. The picture is drawn at your screen's full resolution with smoothed edges, soft cartoon shading, real shadows and inked outlines. Water is tinted by how much of it you are looking through.
+Everything is 3D, built from code when the game starts: there are no image or model files. The picture is drawn at your screen's full resolution and shaded like an engraving: flat washes of watercolour, hatched shadows and sepia outlines on laid paper. Water is tinted by how much of it you are looking through.
 
 Particles follow the ecosystem: bubbles from the air pump and darting krill, splashes, mist, algae, spores, dust in the lamplight, petals, fern tips and firefly sparks, with the season's weather in the room outside. Tapping, hatching, skimming and pruning each have their own burst.
 
