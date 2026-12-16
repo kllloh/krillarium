@@ -619,17 +619,15 @@ impl App {
     pub fn panel_width(&self) -> f32 {
         PANEL_W * self.side
     }
-    /// The one button left when everything else is hidden. It fades out until
+    /// The one button left when everything else is hidden. It grows faint until
     /// the pointer moves.
     fn show_button(&mut self, cv: &mut Canvas) {
-        let a = (1.0 - (self.clock - self.woke - 2.5) / 0.6).clamp(0.0, 1.0);
+        let a = (1.0 - (self.clock - self.woke - 2.5) / 0.6).clamp(0.35, 1.0);
         let (x, y) = (cv.w - 46.0, cv.h - 23.0);
         let hot = self.over(x, y, 38.0, 15.0);
-        if a > 0.0 {
-            let fade = |c: Colour, k: f32| [c[0], c[1], c[2], a * k];
-            cv.card(x, y, 38.0, 15.0, 5.0, fade(CARD, if hot { 0.97 } else { 0.72 }), INK, 0.0, 0.0);
-            cv.text("Show", x + 19.0, y + 4.6, 8.6, fade(TEXT, 1.0), Align::Mid);
-        }
+        let fade = |c: Colour, k: f32| [c[0], c[1], c[2], a * k];
+        cv.card(x, y, 38.0, 15.0, 5.0, fade(CARD, if hot { 0.97 } else { 0.72 }), INK, 0.0, 0.0);
+        cv.text("Show", x + 19.0, y + 4.6, 8.6, fade(TEXT, 1.0), Align::Mid);
         if hot && self.ptr.pressed {
             self.toggle_bare();
         }
@@ -690,12 +688,13 @@ impl App {
         let (sx, sy) = ((room - SHOP_W) / 2.0, ((cv.h - SHOP_H) / 2.0 - 25.0).max(8.0));
         let on_purse = !self.bare && self.over(room - 112.0, 6.0, 112.0, 46.0);
         let on_tools = self.tool.is_some() && self.over(room - BUILD_W - 10.0, cv.h - 59.0, BUILD_W + 10.0, 24.0);
-        if self.shop && ptr.pressed && ptr.x < room && !on_purse && !self.over(sx, sy, SHOP_W, SHOP_H) {
+        let on_stage = if self.bare { self.over(cv.w - 50.0, cv.h - 27.0, 50.0, 27.0) } else { self.over(room - 215.0, cv.h - 32.0, 215.0, 32.0) };
+        // A click outside the shop closes it, unless it was meant for a button.
+        if self.shop && ptr.pressed && ptr.x < room && !on_purse && !on_stage && !self.over(sx, sy, SHOP_W, SHOP_H) {
             self.shop = false;
             self.ptr.pressed = false;
         }
         let ptr = self.ptr;
-        let on_stage = if self.bare { self.over(cv.w - 50.0, cv.h - 27.0, 50.0, 27.0) } else { self.over(room - 215.0, cv.h - 32.0, 215.0, 32.0) };
         let on_globe = ptr.x < room && !on_card && !self.shop && !on_purse && !on_tools && !on_stage;
         if ptr.wheel != 0.0 && ptr.x < room && !self.shop && self.wheel_rest <= 0.0 {
             self.zoom_by(if ptr.wheel > 0.0 { 1 } else { -1 }, off);
@@ -2071,10 +2070,20 @@ mod tests {
             click(&mut app, &mut cv, x, y);
         }
         assert!(app.sim.ctl.light == light && app.speed == speed && !app.shop && app.watch.is_none() && app.bare);
-        // The way back works even after the button has faded.
+        // The way back works even after the button has grown faint.
         (0..300).for_each(|_| app.update(1.0 / 60.0));
         click(&mut app, &mut cv, 640.0 - 27.0, 360.0 - 15.0);
         assert!(!app.bare);
+        // One click is enough with the shop or the tools open.
+        click(&mut app, &mut cv, 438.0, 16.0);
+        assert!(app.shop);
+        click(&mut app, &mut cv, 468.0 - 24.0, 360.0 - 18.0);
+        assert!(app.bare && !app.shop);
+        app.toggle_bare();
+        click(&mut app, &mut cv, 438.0, 36.0);
+        assert!(app.tool.is_some());
+        click(&mut app, &mut cv, 468.0 - 24.0, 360.0 - 18.0);
+        assert!(app.bare && app.tool.is_none());
     }
 
     #[test]

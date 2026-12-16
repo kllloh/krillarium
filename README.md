@@ -158,6 +158,8 @@ cargo build --release --target wasm32-unknown-unknown
 cp target/wasm32-unknown-unknown/release/krillarium.wasm docs/
 ```
 
+Then change the `?v=` after `krillarium.wasm` in `docs/index.html`, so that browsers fetch the new file.
+
 `docs/gl.js` is the browser loader from [miniquad](https://github.com/not-fl3/miniquad), changed to use an opaque canvas, and `docs/audio.js` comes from [quad-snd](https://github.com/not-fl3/quad-snd). The lettering is Inter, under the [Open Font License](assets/Inter-License.txt).
 
 ## The look
