@@ -181,7 +181,7 @@ async fn run() {
                 if !(0.75..1.33).contains(&(apart / start)) {
                     let mid = (a.position + b.position) * 0.5 * dpi / scale;
                     let size = mq::vec2(mq::screen_width(), mq::screen_height()) * dpi / scale;
-                    let off = (mid.x - (size.x - ui::PANEL_W) / 2.0, mid.y - size.y / 2.0);
+                    let off = (mid.x - (size.x - app.panel_width()) / 2.0, mid.y - size.y / 2.0);
                     app.zoom_by(if apart > start { 1 } else { -1 }, off);
                     pinch = Some(apart);
                 }
@@ -197,7 +197,13 @@ async fn run() {
             app.zoom_out_fully();
         }
         if mq::is_key_pressed(mq::KeyCode::Escape) {
+            if app.bare {
+                app.toggle_bare();
+            }
             app.close_card();
+        }
+        if mq::is_key_pressed(mq::KeyCode::H) {
+            app.toggle_bare();
         }
         if mq::is_key_pressed(mq::KeyCode::M) {
             app.toggle_sound();
@@ -284,6 +290,10 @@ async fn shot(mut screen: Screen, path: &str) {
         Some("tap") => drop(app.scene.tap(150.0, 200.0, &mut app.sim)),
         Some("hatch") => app.scene.flourish(scene::Flourish::Hatch, &app.sim),
         Some("skim") => app.scene.flourish(scene::Flourish::Skim, &app.sim),
+        Some("hide") => {
+            app.toggle_bare();
+            (0..90).for_each(|_| app.update(1.0 / 60.0));
+        }
         Some("treat") => {
             app.pearls = 99.0;
             for (x, y) in [(150.0, 190.0), (190.0, 200.0), (120.0, 110.0), (170.0, 90.0)] {

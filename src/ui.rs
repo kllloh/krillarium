@@ -109,6 +109,13 @@ pub struct App {
     /// Sounds to play this frame.
     pub cues: Vec<Cue>,
     pub sound: bool,
+    /// Nothing is shown but the globe.
+    pub bare: bool,
+    /// How much room the panel takes from the globe, easing from 1 to 0.
+    side: f32,
+    /// Where the pointer was last seen, and when it last moved.
+    seen: (f32, f32),
+    woke: f32,
     /// How far the picture is stretched to fill the window, before any zoom.
     fit: f32,
     zoom: f32,
@@ -159,6 +166,10 @@ impl App {
             changed: false,
             cues: vec![],
             sound: true,
+            bare: false,
+            side: 1.0,
+            seen: (0.0, 0.0),
+            woke: 0.0,
             fit: 1.0,
             zoom: 1.0,
             zoom_to: 1,
@@ -339,6 +350,11 @@ impl App {
         self.zoom * self.fit
     }
     fn ease_zoom(&mut self, dt: f32) {
+        let side = if self.bare { 0.0 } else { 1.0 };
+        self.side += (side - self.side) * (dt * 9.0).min(1.0);
+        if (self.side - side).abs() < 0.002 {
+            self.side = side;
+        }
         let goal = self.zoom_to as f32;
         self.zoom += (goal - self.zoom) * (dt * 12.0).min(1.0);
         if (self.zoom - goal).abs() < 0.002 {
@@ -592,6 +608,33 @@ impl App {
         self.changed = true;
     }
 
+    /// Clear everything away but the globe, or bring it all back.
+    pub fn toggle_bare(&mut self) {
+        self.close_card();
+        self.dragging = None;
+        self.bare = !self.bare;
+        self.woke = self.clock;
+    }
+    /// How wide the panel is just now, in points.
+    pub fn panel_width(&self) -> f32 {
+        PANEL_W * self.side
+    }
+    /// The one button left when everything else is hidden. It fades out until
+    /// the pointer moves.
+    fn show_button(&mut self, cv: &mut Canvas) {
+        let a = (1.0 - (self.clock - self.woke - 2.5) / 0.6).clamp(0.0, 1.0);
+        let (x, y) = (cv.w - 46.0, cv.h - 23.0);
+        let hot = self.over(x, y, 38.0, 15.0);
+        if a > 0.0 {
+            let fade = |c: Colour, k: f32| [c[0], c[1], c[2], a * k];
+            cv.card(x, y, 38.0, 15.0, 5.0, fade(CARD, if hot { 0.97 } else { 0.72 }), INK, 0.0, 0.0);
+            cv.text("Show", x + 19.0, y + 4.6, 8.6, fade(TEXT, 1.0), Align::Mid);
+        }
+        if hot && self.ptr.pressed {
+            self.toggle_bare();
+        }
+    }
+
     /// How loud each ambient layer should be right now.
     pub fn mix(&self) -> Mix {
         if !self.sound {
@@ -631,23 +674,29 @@ impl App {
             self.changed |= self.dragging.is_some();
             self.dragging = None;
         }
-        let room = cv.w - PANEL_W;
-        self.fit = (cv.h / VIEW_H).min(room / VIEW_W);
-        let space = room / 2.0 - RS * self.fit;
+        if self.seen != (ptr.x, ptr.y) || ptr.down {
+            (self.seen, self.woke) = ((ptr.x, ptr.y), self.clock);
+        }
+        let room = cv.w - if self.bare { 0.0 } else { PANEL_W };
+        // The globe glides to the middle of the space it has.
+        let stage = cv.w - self.panel_width();
+        self.fit = (cv.h / VIEW_H).min(stage / VIEW_W);
+        let space = stage / 2.0 - RS * self.fit;
         let want = (CARD_W + 10.0 - space).clamp(0.0, (space - 6.0).max(0.0));
         let toward = if self.watch.as_ref().is_some_and(|w| w.right) { -1.0 } else { 1.0 };
-        let mid = (room / 2.0 + want * self.aside * toward, cv.h / 2.0);
+        let mid = (stage / 2.0 + want * self.aside * toward, cv.h / 2.0);
         let off = (ptr.x - mid.0, ptr.y - mid.1);
         let on_card = self.watch.as_ref().is_some_and(|w| self.over(card_x(w.right, room), CARD_Y, CARD_W, w.tall));
         let (sx, sy) = ((room - SHOP_W) / 2.0, ((cv.h - SHOP_H) / 2.0 - 25.0).max(8.0));
-        let on_purse = self.over(room - 112.0, 6.0, 112.0, 46.0);
+        let on_purse = !self.bare && self.over(room - 112.0, 6.0, 112.0, 46.0);
         let on_tools = self.tool.is_some() && self.over(room - BUILD_W - 10.0, cv.h - 59.0, BUILD_W + 10.0, 24.0);
         if self.shop && ptr.pressed && ptr.x < room && !on_purse && !self.over(sx, sy, SHOP_W, SHOP_H) {
             self.shop = false;
             self.ptr.pressed = false;
         }
         let ptr = self.ptr;
-        let on_globe = ptr.x < room && !on_card && !self.shop && !on_purse && !on_tools && !self.over(room - 178.0, cv.h - 32.0, 178.0, 32.0);
+        let on_stage = if self.bare { self.over(cv.w - 50.0, cv.h - 27.0, 50.0, 27.0) } else { self.over(room - 215.0, cv.h - 32.0, 215.0, 32.0) };
+        let on_globe = ptr.x < room && !on_card && !self.shop && !on_purse && !on_tools && !on_stage;
         if ptr.wheel != 0.0 && ptr.x < room && !self.shop && self.wheel_rest <= 0.0 {
             self.zoom_by(if ptr.wheel > 0.0 { 1 } else { -1 }, off);
             self.wheel_rest = 0.12;
@@ -711,7 +760,7 @@ impl App {
                             Some(Subject::Krill(id) | Subject::Bug(id)) => self.give(id, t),
                             _ => self.drop_treat(at.0, at.1, t),
                         }
-                    } else if self.inspect(at.0, at.1) {
+                    } else if !self.bare && self.inspect(at.0, at.1) {
                         self.cues.push(Cue::Plip);
                     } else if self.scene.tap(at.0, at.1, &mut self.sim) {
                         self.cues.extend([Cue::Glass, Cue::Plip]);
@@ -722,21 +771,25 @@ impl App {
         }
         // Keep the globe in view. At the widest view this centres it.
         let slack = |view: f32, half: f32| (view / 2.0 - half / self.scale()).max(0.0);
-        let (lx, ly) = (slack(VIEW_W, room / 2.0), slack(VIEW_H, mid.1));
+        let (lx, ly) = (slack(VIEW_W, stage / 2.0), slack(VIEW_H, mid.1));
         self.cam.0 = self.cam.0.clamp(CENTRE.0 - lx, CENTRE.0 + lx);
         self.cam.1 = self.cam.1.clamp(CENTRE.1 - ly, CENTRE.1 + ly);
 
-        self.purse(cv, room);
-        self.stage_buttons(cv, room);
-        if self.tool.is_some() {
-            self.toolbar(cv, room);
+        if self.bare {
+            self.show_button(cv);
+        } else {
+            self.purse(cv, room);
+            self.stage_buttons(cv, room);
+            if self.tool.is_some() {
+                self.toolbar(cv, room);
+            }
+            self.panel(cv, room);
         }
-        self.panel(cv, room);
         // Words always sit on top, so whatever the shop covers is left out.
         let mut ring = None;
         if self.shop {
             self.shop_window(cv, sx, sy);
-        } else {
+        } else if !self.bare {
             self.header(cv);
             ring = self.card(cv, room);
         }
@@ -768,7 +821,9 @@ impl App {
                 None => (),
             }
         }
-        self.messages(cv);
+        if !self.bare {
+            self.messages(cv);
+        }
 
         // The sun crosses behind the globe by day, the moon by night.
         let angle = (self.sim.day.fract() as f32 - 0.25) * std::f32::consts::TAU;
@@ -1364,8 +1419,8 @@ impl App {
 
     /// Zoom and sound, in the empty corner below the globe.
     fn stage_buttons(&mut self, cv: &mut Canvas, room: f32) {
-        let (x, y) = (room - 131.0, cv.h - 27.0);
-        cv.sheet(x - 44.0, y - 4.0, 171.0, 23.0, 0.975);
+        let (x, y) = (room - 168.0, cv.h - 27.0);
+        cv.sheet(x - 44.0, y - 4.0, 208.0, 23.0, 0.975);
         for (dx, way, hint) in [(-40.0, -1.0f32, "Turn the globe. You can drag it too."), (-20.0, 1.0, "Turn the globe. You can drag it too.")] {
             if self.button(cv, x + dx, y, 17.0, "", false, Some(hint)) {
                 self.turn(way * std::f32::consts::FRAC_PI_4);
@@ -1393,6 +1448,9 @@ impl App {
         let label = if self.sound { "Sound" } else { "Muted" };
         if self.button(cv, x + 79.0, y, 44.0, label, self.sound, Some("Turn the ambient sound on or off.")) {
             self.sound = !self.sound;
+        }
+        if self.button(cv, x + 126.0, y, 34.0, "Hide", false, Some("Hide everything but the globe. H does it too.")) {
+            self.toggle_bare();
         }
     }
 
@@ -1907,7 +1965,7 @@ mod tests {
         // Eight presses of a button go all the way round, even when paused.
         app.set_speed(0.0);
         for _ in 0..8 {
-            click(&mut app, &mut cv, 468.0 - 130.0 - 12.0, 360.0 - 15.0);
+            click(&mut app, &mut cv, 468.0 - 167.0 - 12.0, 360.0 - 15.0);
             (0..240).for_each(|_| app.update(1.0 / 60.0));
         }
         assert!((yaw(&app) - rest).abs() < 0.02, "{} {rest}", yaw(&app));
@@ -1995,6 +2053,28 @@ mod tests {
         assert_eq!(app.pearls, 24.0);
         app.close_card();
         assert!(app.treat.is_none());
+    }
+
+    #[test]
+    fn everything_can_be_hidden() {
+        let mut app = App::new(3);
+        let mut cv = Canvas::new(640.0, 360.0);
+        (0..60).for_each(|_| app.update(1.0 / 60.0));
+        assert!(app.inspect_any("Krill"));
+        click(&mut app, &mut cv, 468.0 - 24.0, 360.0 - 18.0);
+        assert!(app.bare && app.watch.is_none());
+        (0..90).for_each(|_| app.update(1.0 / 60.0));
+        assert_eq!(app.panel_width(), 0.0);
+        // Nothing hidden can be pressed: not the panel, the shop or a card.
+        let (light, speed) = (app.sim.ctl.light, app.speed);
+        for (x, y) in [(625.0, 48.0), (500.0, 20.0), (438.0, 16.0), (320.0, 260.0)] {
+            click(&mut app, &mut cv, x, y);
+        }
+        assert!(app.sim.ctl.light == light && app.speed == speed && !app.shop && app.watch.is_none() && app.bare);
+        // The way back works even after the button has faded.
+        (0..300).for_each(|_| app.update(1.0 / 60.0));
+        click(&mut app, &mut cv, 640.0 - 27.0, 360.0 - 15.0);
+        assert!(!app.bare);
     }
 
     #[test]

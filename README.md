@@ -132,8 +132,9 @@ Tap bare glass or open water to startle whatever is near. Hover over any control
 | Drag, arrow keys when zoomed in | Look around |
 | `0` | See the whole globe |
 | `Space`, `1` `2` `3` | Pause and speed |
-| `Esc` | Close a card, the shop or the tools |
+| `Esc` | Close a card, the shop or the tools, or show the panels again |
 | `M` | Sound on or off |
+| `H`, **Hide** | Hide everything but the globe, or bring it back |
 | `F` | Full screen |
 
 The ambient sound is synthesised when the game starts, and it follows the tank: chords change with the season, and the pump, mist, crickets, birds and wind come and go. Browsers stay silent until your first click.
