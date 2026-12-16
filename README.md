@@ -1,10 +1,10 @@
 # Krillarium
 
-A sealed globe of tiny krill, insects and plants, drawn like a hand-coloured botanical plate from the 1700s. Nothing goes in and nothing comes out. Keep it in balance, or watch it fall silent.
+A sealed globe of tiny krill, insects and plants, in a clean, modern look. Nothing goes in and nothing comes out. Keep it in balance, or watch it fall silent.
 
 **[Play in your browser](https://kllloh.github.io/krillarium/)**
 
-![An engraved glass globe on a paper page: krill among pondweed and a shipwreck below, and ferns, foxgloves and a castle on the bank above](docs/screenshot.png)
+![A clear glass globe in a pale room: krill among pondweed and a shipwreck below, and ferns, foxgloves and a castle on the bank above](docs/screenshot.png)
 
 ## How it works
 
@@ -157,11 +157,11 @@ cargo build --release --target wasm32-unknown-unknown
 cp target/wasm32-unknown-unknown/release/krillarium.wasm docs/
 ```
 
-`docs/gl.js` is the browser loader from [miniquad](https://github.com/not-fl3/miniquad), and `docs/audio.js` comes from [quad-snd](https://github.com/not-fl3/quad-snd). The lettering is STIX General, under the [STIX Font License](assets/STIX-License.txt).
+`docs/gl.js` is the browser loader from [miniquad](https://github.com/not-fl3/miniquad), changed to use an opaque canvas, and `docs/audio.js` comes from [quad-snd](https://github.com/not-fl3/quad-snd). The lettering is Inter, under the [Open Font License](assets/Inter-License.txt).
 
 ## The look
 
-Everything is 3D, built from code when the game starts: there are no image or model files. The picture is drawn at your screen's full resolution and shaded like an engraving: flat washes of watercolour, hatched shadows and sepia outlines on laid paper. Water is tinted by how much of it you are looking through.
+Everything is 3D, built from code when the game starts: there are no image or model files. The picture is drawn at your screen's full resolution with smooth edges, matte colours, soft shadows and no outlines. Greens share one soft sage, and the room is a plain pale wall that darkens to slate at night. Water is tinted by how much of it you are looking through.
 
 Particles follow the ecosystem: bubbles from the air pump and darting krill, splashes, mist, algae, spores, dust in the lamplight, petals, fern tips and firefly sparks, with the season's weather in the room outside. Tapping, hatching, skimming and pruning each have their own burst.
 

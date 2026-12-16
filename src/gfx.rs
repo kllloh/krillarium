@@ -194,9 +194,7 @@ struct World {
 pub struct Gfx {
     land: Pipeline,
     solid: Pipeline,
-    outline: Pipeline,
     creature: Pipeline,
-    creature_outline: Pipeline,
     room: Pipeline,
     glass: Pipeline,
     water: Pipeline,
@@ -234,8 +232,6 @@ impl Gfx {
         let premultiplied = blend(BlendFactor::One, BlendFactor::OneMinusValue(BlendValue::SourceAlpha));
         let flat = PipelineParams { color_blend: over, ..Default::default() };
         let thick = PipelineParams { depth_test: Comparison::LessOrEqual, depth_write: true, ..Default::default() };
-        // Outlines are the same model, swollen a little and turned inside out.
-        let hull = PipelineParams { cull_face: CullFace::Front, ..thick };
         // Clear things are hidden by solid ones but hide nothing themselves. The
         // library only tests depth when it also writes it, so `see_through`
         // turns the writing off again.
@@ -269,12 +265,12 @@ impl Gfx {
         const Float4Uniform: UniformType = UniformType::Float4;
 
         let solid_v = shaders::solid_vert();
-        let solid = build(&solid_v, &shaders::solid_frag(), SHADE, &[per_vertex.clone()], &model, &[thick, hull])?;
+        let solid = build(&solid_v, &shaders::solid_frag(), SHADE, &[per_vertex.clone()], &model, &[thick])?;
         let land = build(&solid_v, &shaders::land_frag(), &["shadow", "burrows", "furrows"], &[per_vertex.clone()], &model, &[thick])?;
         let shade = build(&shaders::shadow_vert(), shaders::SHADOW_FRAG, &[], &[per_vertex.clone()], &model, &[thick])?;
         let water = build(&shaders::water_vert(), &shaders::water_frag(), &[], &[per_vertex.clone()], &model, &[sheet])?;
         let attrs: Vec<_> = model.iter().cloned().chain(each(&["i_pos", "i_dir", "i_tint"])).collect();
-        let creature = build(&shaders::creature_vert(), &shaders::creature_frag(), SHADE, &[per_vertex, per_item.clone()], &attrs, &[thick, hull])?;
+        let creature = build(&shaders::creature_vert(), &shaders::creature_frag(), SHADE, &[per_vertex, per_item.clone()], &attrs, &[thick])?;
         let plane_v = shaders::plane_vert();
         let room = build(&plane_v, &shaders::room_frag(), &[], &[BufferLayout::default()], &[corner.clone()], &[flat])?;
         let glass = build(&plane_v, &shaders::glass_frag(), &[], &[BufferLayout::default()], &[corner.clone()], &[flat])?;
@@ -322,9 +318,7 @@ impl Gfx {
         Ok(Gfx {
             land: land[0],
             solid: solid[0],
-            outline: solid[1],
             creature: creature[0],
-            creature_outline: creature[1],
             room: room[0],
             glass: glass[0],
             water: water[0],
@@ -436,7 +430,7 @@ impl Gfx {
         let Eye { view, right, up, yaw } = f.eye;
         let round = macroquad::math::Mat3::from_rotation_y(yaw);
         let light = vec3(-0.16, 1.0, 0.46).normalize();
-        let day = (f.glow * 1.5).clamp(0.0, 1.0);
+        let day = (f.glow * 2.2).clamp(0.0, 1.0);
         let mix = |a: Vec3, b: Vec3| a.lerp(b, day);
         let lamp = vec3(1.0, 0.93, 0.80);
         // At night a little moonlight keeps the shapes readable.
@@ -520,7 +514,7 @@ impl Gfx {
         }
         ctx.end_render_pass();
 
-        let clear = PassAction::clear_color(0.94, 0.90, 0.79, 1.0);
+        let clear = PassAction::clear_color(0.92, 0.94, 0.94, 1.0);
         match pass {
             Some(p) => ctx.begin_pass(Some(p), clear),
             None => ctx.begin_default_pass(clear),
@@ -534,8 +528,6 @@ impl Gfx {
         set(ctx, &self.glass, &u);
         model(ctx, &self.square, &[]);
 
-        // Solid things, each with a drawn line round it.
-        let line = (pixel * 0.80).clamp(0.0007, 0.0028);
         set(ctx, &self.land, &u);
         model(ctx, &w.land, &[self.shadow_map, self.tunnels[0], self.tunnels[1]]);
         set(ctx, &self.solid, &u);
@@ -549,19 +541,12 @@ impl Gfx {
         for m in &w.decor {
             model(ctx, m, &shadow);
         }
-        u.extra = vec4(line, 0.0, 0.0, 0.0);
-        set(ctx, &self.outline, &u);
-        for m in [&w.props].into_iter().chain(&w.decor) {
-            model(ctx, m, &shadow);
-        }
-        for (pipe, width) in [(&self.creature, 0.0), (&self.creature_outline, line * 0.8)] {
-            u.extra.x = width;
-            set(ctx, pipe, &u);
-            for ((m, b), items) in self.creatures.iter().zip(herds) {
-                if !items.is_empty() {
-                    ctx.apply_bindings_from_slice(&[m.vb, *b], m.ib, &shadow);
-                    ctx.draw(0, m.n, items.len().min(MAX_CREATURES) as i32);
-                }
+        u.extra = Vec4::ZERO;
+        set(ctx, &self.creature, &u);
+        for ((m, b), items) in self.creatures.iter().zip(herds) {
+            if !items.is_empty() {
+                ctx.apply_bindings_from_slice(&[m.vb, *b], m.ib, &shadow);
+                ctx.draw(0, m.n, items.len().min(MAX_CREATURES) as i32);
             }
         }
         u.extra = Vec4::ZERO;
@@ -577,9 +562,6 @@ impl Gfx {
         model(ctx, &self.square, &[]);
         u.extra = vec4(0.0, 0.0, 1.0, 0.0);
         set(ctx, &self.solid, &u);
-        model(ctx, &self.fittings, &shadow);
-        u.extra.x = line * 1.1;
-        set(ctx, &self.outline, &u);
         model(ctx, &self.fittings, &shadow);
         u.extra = Vec4::ZERO;
         sparks(ctx, &u, 3);

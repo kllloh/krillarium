@@ -79,7 +79,7 @@ const TREAT_HINTS: [&str; 4] = [
     "Give ginger, for 3 pearls. It makes them race about.",
 ];
 const CARD_W: f32 = 126.0;
-const CARD_Y: f32 = 88.0;
+const CARD_Y: f32 = 84.0;
 
 const MAX_ZOOM: i32 = 6;
 const CENTRE: (f32, f32) = (VIEW_W / 2.0, VIEW_H / 2.0);
@@ -640,14 +640,14 @@ impl App {
         let off = (ptr.x - mid.0, ptr.y - mid.1);
         let on_card = self.watch.as_ref().is_some_and(|w| self.over(card_x(w.right, room), CARD_Y, CARD_W, w.tall));
         let (sx, sy) = ((room - SHOP_W) / 2.0, ((cv.h - SHOP_H) / 2.0 - 25.0).max(8.0));
-        let on_purse = self.over(room - 104.0, 6.0, 104.0, 40.0);
-        let on_tools = self.tool.is_some() && self.over(room - BUILD_W - 8.0, cv.h - 46.0, BUILD_W + 8.0, 22.0);
+        let on_purse = self.over(room - 112.0, 6.0, 112.0, 46.0);
+        let on_tools = self.tool.is_some() && self.over(room - BUILD_W - 10.0, cv.h - 59.0, BUILD_W + 10.0, 24.0);
         if self.shop && ptr.pressed && ptr.x < room && !on_purse && !self.over(sx, sy, SHOP_W, SHOP_H) {
             self.shop = false;
             self.ptr.pressed = false;
         }
         let ptr = self.ptr;
-        let on_globe = ptr.x < room && !on_card && !self.shop && !on_purse && !on_tools && !self.over(room - 174.0, cv.h - 26.0, 174.0, 26.0);
+        let on_globe = ptr.x < room && !on_card && !self.shop && !on_purse && !on_tools && !self.over(room - 178.0, cv.h - 32.0, 178.0, 32.0);
         if ptr.wheel != 0.0 && ptr.x < room && !self.shop && self.wheel_rest <= 0.0 {
             self.zoom_by(if ptr.wheel > 0.0 { 1 } else { -1 }, off);
             self.wheel_rest = 0.12;
@@ -759,7 +759,7 @@ impl App {
                         Some(s) => Some((self.scene.on_plane(aim.0, aim.1, s.plane), s.plane)),
                         None => self.scene.ground(aim.0, aim.1).map(|q| (q, self.scene.land.base(q))),
                     };
-                    ring = q.map(|(q, h)| Spark::new(Look::Ring, front(macroquad::math::vec3(q.x, h, q.y)), BRUSHES[self.brush].1, [0.40, 0.26, 0.14, 0.95], 0.0, 0.5, 0.0));
+                    ring = q.map(|(q, h)| Spark::new(Look::Ring, front(macroquad::math::vec3(q.x, h, q.y)), BRUSHES[self.brush].1, [1.0, 1.0, 1.0, 0.95], 0.0, 0.5, 0.0));
                 }
                 Some(Tool::Remove) => {
                     let found = self.scene.removable(aim.0, aim.1, self.scale(), &self.sim);
@@ -784,8 +784,8 @@ impl App {
     }
 
     fn header(&mut self, cv: &mut Canvas) {
-        cv.night = self.scene.darkness() > 0.45;
-        cv.text_over("Krillarium", 12.0, 12.0, 25.0, TEXT);
+        cv.sheet(8.0, 8.0, CARD_W, 68.0, 0.975);
+        cv.text("Krillarium", 18.0, 17.0, 15.0, TEXT, Align::Left);
         let (word, c) = match self.sim.mood() {
             Mood::Thriving => ("Thriving", LEAF),
             Mood::Stable => ("Stable", SOFT),
@@ -795,13 +795,12 @@ impl App {
         };
         let hour = (self.sim.day.fract() * 24.0) as i32;
         let (season, n) = self.sim.calendar();
-        cv.text_over(&format!("Day {}, {hour:02}:00", self.sim.day as i32 + 1), 13.0, 37.0, 10.0, TEXT);
-        let tone = [LEAF, SAND, CORAL, SKY][["Spring", "Summer", "Autumn", "Winter"].iter().position(|s| *s == season).unwrap_or(0)];
-        cv.text_over(&format!("{season} {n}/12"), 13.0, 50.0, 10.0, tone);
-        cv.dot(17.0, 67.0, 4.3, INK);
-        cv.dot(17.0, 67.0, 3.6, c);
-        cv.text_over(word, 25.0, 63.5, 10.0, c);
-        cv.text_over(&format!("Spirits {:.0}%", self.sim.spirits() * 100.0), 13.0, 76.0, 8.6, if self.sim.spirits() > 0.37 { SOFT } else { CORAL });
+        let spirits = self.sim.spirits();
+        cv.text(&format!("Day {}, {hour:02}:00", self.sim.day as i32 + 1), 18.0, 37.0, 8.8, TEXT, Align::Left);
+        cv.text(&format!("{season}, day {n} of 12"), 18.0, 48.5, 8.8, SOFT, Align::Left);
+        cv.dot(20.5, 64.2, 2.6, c);
+        cv.text(word, 27.0, 61.0, 8.8, TEXT, Align::Left);
+        cv.text(&format!("Spirits {:.0}%", spirits * 100.0), CARD_W - 2.0, 61.0, 8.8, if spirits > 0.37 { SOFT } else { CORAL }, Align::Right);
     }
 
     /// The open card. Returns the ring around what it describes.
@@ -873,19 +872,22 @@ impl App {
         }
         // Drawn on the near side so that nothing covers it.
         let beat = 1.0 + 0.05 * (self.clock * 4.0).sin();
-        Some(Spark::new(Look::Ring, p + self.scene.eye.view * (1.05 - p.dot(self.scene.eye.view)), size * 1.15 * beat, [0.66, 0.22, 0.12, 0.85], 0.0, 1.0, 0.0))
+        Some(Spark::new(Look::Ring, p + self.scene.eye.view * (1.05 - p.dot(self.scene.eye.view)), size * 1.15 * beat, [1.0, 1.0, 1.0, 0.9], 0.0, 1.0, 0.0))
     }
 
     fn pearl(cv: &mut Canvas, x: f32, y: f32, r: f32) {
-        cv.dot(x, y, r + 0.6, INK);
-        cv.dot(x, y, r, rgb(0xd9cdbd));
+        cv.dot(x, y, r + 0.3, rgb(0xb9c4c9));
+        cv.dot(x, y, r, rgb(0xdde4e7));
         cv.dot(x - r * 0.16, y - r * 0.16, r * 0.72, PEARL);
         cv.dot(x - r * 0.36, y - r * 0.38, r * 0.22, [1.0; 4]);
     }
 
     /// Pearls in hand, and the way into the shop.
     fn purse(&mut self, cv: &mut Canvas, room: f32) {
-        let (x, y) = (room - 46.0, 10.0);
+        let (x, y) = (room - 46.0, 8.0);
+        let wide = if self.shop { 46.0 } else { 106.0 };
+        cv.sheet(x + 42.0 - wide, y, wide, 41.5, 0.975);
+        let y = y + 4.0;
         let placing = self.placing.is_some() || self.treat.is_some();
         let label = if self.treat.is_some() { "Done" } else if placing { "Cancel" } else if self.shop { "Close" } else { "Shop" };
         if self.button(cv, x, y, 38.0, label, self.shop || placing, Some("Spend pearls on animals, decorations and better gear.")) {
@@ -910,23 +912,23 @@ impl App {
         // The shop shows its own count.
         if !self.shop {
             let n = format!("{:.0}", self.pearls.floor());
-            let left = x - 8.0 - n.len() as f32 * 6.0;
-            cv.text_over(&n, left, y + 4.2, 10.5, TEXT);
-            Self::pearl(cv, left - 7.5, y + 7.8, 4.4);
+            cv.text(&n, x - 43.0, y + 4.6, 11.0, TEXT, Align::Left);
+            Self::pearl(cv, x - 51.0, y + 8.4, 4.0);
             let rate = self.sim.earnings();
-            cv.text_over(&format!("+{rate:.0} a day"), x - 44.0, y + 19.0, 8.0, if rate > 0.0 { SOFT } else { CORAL });
+            cv.text(&format!("+{rate:.0} a day"), x - 55.0, y + 22.6, 8.0, if rate > 0.0 { SOFT } else { CORAL }, Align::Left);
         }
     }
 
     /// The building tools, along the bottom.
     fn toolbar(&mut self, cv: &mut Canvas, room: f32) {
-        let (mut x, y) = (room - 6.0 - BUILD_W, cv.h - 42.0);
+        let (mut x, y) = (room - 6.0 - BUILD_W, cv.h - 54.0);
         let tools = [
             ("Raise", 36.0, Tool::Ground(Brush::Raise), "Hold on the ground to raise it. Make hills, or islands in the pond."),
             ("Lower", 38.0, Tool::Ground(Brush::Lower), "Hold on the ground to lower it. Below the waterline it floods."),
             ("Smooth", 42.0, Tool::Ground(Brush::Smooth), "Hold on the ground to soften slopes and edges."),
             ("Remove", 44.0, Tool::Remove, "Click a decoration, stone or plant to take it away."),
         ];
+        cv.sheet(x - 4.0, y - 4.0, BUILD_W + 4.0, 23.0, 0.975);
         for (name, w, tool, hint) in tools {
             if self.button(cv, x, y, w, name, self.tool == Some(tool), Some(hint)) {
                 self.tool = Some(tool);
@@ -1217,8 +1219,8 @@ impl App {
     fn tile(&mut self, cv: &mut Canvas, n: usize, x: f32, y: f32, w: f32, name: &str, price: f64, blurb: &str, owned: bool) -> bool {
         let hot = self.over(x, y, w, 41.0) && self.dragging.is_none();
         let rich = self.pearls >= price;
-        let fill = if owned { rgb(0xd9d2a4) } else if hot { rgb(0xfaf2da) } else { rgb(0xf1e6ca) };
-        cv.card(x, y, w, 41.0, 6.0, fill, if hot && !owned { SAND } else { SOFT }, 0.6, 0.05);
+        let fill = if owned { rgb(0xe2f0ea) } else if hot { TRACK } else { rgb(0xf5f7f7) };
+        cv.card(x, y, w, 41.0, 6.0, fill, INK, 0.0, 0.0);
         cv.dot(x + 16.0, y + 20.5, 12.5, WELL);
         if !(6..10).contains(&n) {
             Self::picture_of(cv, n, x + 16.0, y + 20.5);
@@ -1245,7 +1247,7 @@ impl App {
     fn stall(&mut self, cv: &mut Canvas, n: usize, x: f32, y: f32, w: f32, name: &str, price: f64, blurb: &'static str) -> bool {
         let hot = self.over(x, y, w, 56.0) && self.dragging.is_none();
         let rich = self.pearls >= price;
-        cv.card(x, y, w, 56.0, 4.0, if hot { rgb(0xfaf2da) } else { rgb(0xf1e6ca) }, if hot { SAND } else { SOFT }, 0.6, 0.05);
+        cv.card(x, y, w, 56.0, 6.0, if hot { TRACK } else { rgb(0xf5f7f7) }, INK, 0.0, 0.0);
         cv.dot(x + w / 2.0, y + 16.5, 13.0, WELL);
         Self::picture_of(cv, n, x + w / 2.0, y + 16.5);
         cv.text(name, x + w / 2.0, y + 33.0, 7.6, TEXT, Align::Mid);
@@ -1298,7 +1300,7 @@ impl App {
                 return;
             }
         }
-        cv.text("Treats, by the mouthful", x + 14.0, y + 33.0, 8.6, SAND, Align::Left);
+        cv.text("Treats, by the mouthful", x + 14.0, y + 33.0, 8.6, SOFT, Align::Left);
         for (i, t) in Treat::ALL.into_iter().enumerate() {
             let (tx, ty) = spot(i, y + 44.0);
             if self.tile(cv, 24 + i, tx, ty, w, t.name(), t.price(), &capital(t.blurb().split_once(": ").map_or("", |b| b.1)), false) {
@@ -1306,7 +1308,7 @@ impl App {
                 self.shop = false;
             }
         }
-        cv.text("Upgrades", x + 14.0, y + 143.0, 8.6, SAND, Align::Left);
+        cv.text("Upgrades", x + 14.0, y + 143.0, 8.6, SOFT, Align::Left);
         for (i, (name, price, blurb)) in GEAR.into_iter().enumerate() {
             let (tx, ty) = spot(i, y + 154.0);
             if self.tile(cv, 6 + i, tx, ty, w, name, price, blurb, self.sim.gear[i]) {
@@ -1324,7 +1326,7 @@ impl App {
 
     /// Animals for sale, and how far every kind has come from the wild.
     fn living_page(&mut self, cv: &mut Canvas, x: f32, y: f32, w: f32) {
-        cv.text("Wild animals", x + 14.0, y + 31.0, 8.6, SAND, Align::Left);
+        cv.text("Wild animals", x + 14.0, y + 31.0, 8.6, SOFT, Align::Left);
         for (i, (_, _, name, price, blurb)) in STOCK.into_iter().enumerate() {
             let (tx, ty) = (x + 12.0 + (i % 2) as f32 * (w + 6.0), y + 42.0 + (i / 2) as f32 * 45.0);
             if self.tile(cv, 10 + i, tx, ty, w, name, price, blurb, false) {
@@ -1334,7 +1336,7 @@ impl App {
         cv.text("Swapped for dead matter of the same weight", x + SHOP_W - 14.0, y + 31.5, 7.4, SOFT, Align::Right);
 
         let top = y + 137.0;
-        cv.text("How each kind has evolved", x + 14.0, top, 8.6, SAND, Align::Left);
+        cv.text("How each kind has evolved", x + 14.0, top, 8.6, SOFT, Align::Left);
         let cols = [x + 14.0, x + 102.0, x + 154.0, x + 214.0, x + SHOP_W - 14.0];
         for (i, k) in Kind::ALL.into_iter().enumerate() {
             let ty = top + 14.0 + i as f32 * 15.0;
@@ -1362,7 +1364,8 @@ impl App {
 
     /// Zoom and sound, in the empty corner below the globe.
     fn stage_buttons(&mut self, cv: &mut Canvas, room: f32) {
-        let (x, y) = (room - 130.0, cv.h - 23.0);
+        let (x, y) = (room - 131.0, cv.h - 27.0);
+        cv.sheet(x - 44.0, y - 4.0, 171.0, 23.0, 0.975);
         for (dx, way, hint) in [(-40.0, -1.0f32, "Turn the globe. You can drag it too."), (-20.0, 1.0, "Turn the globe. You can drag it too.")] {
             if self.button(cv, x + dx, y, 17.0, "", false, Some(hint)) {
                 self.turn(way * std::f32::consts::FRAC_PI_4);
@@ -1425,7 +1428,7 @@ impl App {
         let h = lines.len() as f32 * 11.0 + 11.0;
         let y = cv.h - h - 8.0;
         let w = lines.iter().map(|l| l.len()).max().unwrap_or(0) as f32 * 4.55 + 20.0;
-        cv.card(8.0, y, w.max(60.0), h, 4.0, [CARD[0], CARD[1], CARD[2], 0.94], INK, 0.7, 0.04);
+        cv.sheet(8.0, y, w.max(60.0), h, 0.975);
         for (i, l) in lines.iter().enumerate() {
             cv.text(l, 17.0, y + 7.5 + i as f32 * 11.0, 8.6, c, Align::Left);
         }
@@ -1502,19 +1505,14 @@ impl App {
             self.hint = Some(hint);
         }
         let lit = held || hot;
-        let tone = [SAND, VIOLET, CORAL, SOFT, SKY, LEAF][id];
-        Self::icon(cv, id, x + 4.5, y + 3.6, tone);
+        Self::icon(cv, id, x + 4.5, y + 3.6, if lit { TEXT } else { SOFT });
         cv.text(name, x + 13.0, y, 9.0, if lit { TEXT } else { SOFT }, Align::Left);
         cv.text(&value, x + w, y, 9.0, TEXT, Align::Right);
         let ty = y + 13.0;
         let k = x + 3.0 + v as f32 * (w - 6.0);
-        cv.line((x + 2.4, ty), (x + w - 2.4, ty), 2.4, INK);
-        cv.line((x + 2.4, ty), (x + w - 2.4, ty), 1.9, WELL);
-        cv.line((x + 2.4, ty), (k, ty), 1.9, tone);
-        let r = if lit { 5.0 } else { 4.4 };
-        cv.dot(k, ty, r, INK);
-        cv.dot(k, ty, r - 0.6, PEARL);
-        cv.dot(k, ty, r - 1.7, tone);
+        cv.line((x + 1.0, ty), (x + w - 1.0, ty), 1.0, TRACK);
+        cv.line((x + 1.0, ty), (k, ty), 1.0, INK);
+        cv.dot(k, ty, if lit { 4.2 } else { 3.5 }, INK);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1523,11 +1521,9 @@ impl App {
         if hot && hint.is_some() {
             self.hint = hint;
         }
-        let sunk = if hot && self.ptr.down { 0.8 } else { 0.0 };
-        cv.card(x, y + 0.9, w, 15.0, 3.5, INK, INK, 0.0, 0.0);
-        let fill = if on { rgb(0x6b4a2c) } else if hot { rgb(0xe9d6a6) } else { TAN };
-        cv.card(x, y + sunk, w, 15.0, 3.5, fill, INK, 0.6, if on { 0.0 } else { 0.10 });
-        cv.text(label, x + w / 2.0, y + 4.6 + sunk, 8.8, if on { CARD } else { TEXT }, Align::Mid);
+        let fill = if on { INK } else if hot { TRACK } else { WELL };
+        cv.card(x, y, w, 15.0, 5.0, fill, INK, 0.0, 0.0);
+        cv.text(label, x + w / 2.0, y + 4.6, 8.6, if on { CARD } else { TEXT }, Align::Mid);
         let hit = hot && self.ptr.pressed;
         self.changed |= hit;
         hit
@@ -1543,7 +1539,7 @@ impl App {
     }
 
     fn panel(&mut self, cv: &mut Canvas, left: f32) {
-        cv.sheet(left + 3.0, 5.0, PANEL_W - 8.0, cv.h - 10.0, 1.0);
+        cv.sheet(left + 3.0, 8.0, PANEL_W - 11.0, cv.h - 16.0, 1.0);
         let x = left + 14.0;
         let w = PANEL_W - 28.0;
         // Spread out a little when there is height to spare.
@@ -1632,7 +1628,7 @@ impl App {
 
         // The last hundred days or so of every living thing.
         let gh = 27.0 + spare * 0.6;
-        cv.card(x, y, w, gh + 4.0, 5.0, WELL, INK, 0.7, 0.0);
+        cv.card(x, y, w, gh + 4.0, 6.0, rgb(0xf5f7f7), INK, 0.0, 0.0);
         let n = s.history.len().min(300);
         let recent = &s.history[s.history.len() - n..];
         // Few enough points to stay smooth, always ending on the latest.
@@ -1685,14 +1681,12 @@ fn card_x(right: bool, room: f32) -> f32 {
 /// A level from 0 to 1 along a track, with its comfortable range lit.
 fn bar(cv: &mut Canvas, x: f32, y: f32, w: f32, good: Option<(f64, f64)>, v: f64, fine: bool) {
     let at = |v: f64| x + 2.0 + v.clamp(0.0, 1.0) as f32 * (w - 4.0);
-    cv.line((at(0.0), y), (at(1.0), y), 2.6, INK);
-    cv.line((at(0.0), y), (at(1.0), y), 2.1, WELL);
+    cv.line((at(0.0), y), (at(1.0), y), 1.1, TRACK);
     if let Some(g) = good {
-        cv.line((at(g.0), y), (at(g.1), y), 2.1, rgb(0xb9a56c));
+        cv.line((at(g.0), y), (at(g.1), y), 1.1, rgb(0xbfd8ce));
     }
     if good.is_some() || v > 0.005 {
-        cv.line((at(0.0), y), (at(v), y), 2.1, if fine { rgb(0x7d8f4c) } else { CORAL });
-        cv.line((at(0.0), y - 0.8), (at(v), y - 0.8), 0.4, [1.0, 0.97, 0.86, 0.35]);
+        cv.line((at(0.0), y), (at(v), y), 1.1, if fine { MOSS } else { CORAL });
     }
 }
 
@@ -2044,12 +2038,12 @@ mod tests {
         assert!(App::from_text(&text.replace("ground ", "ground zz")).is_none());
         // One press of Undo puts it back.
         let bar = 468.0 - 6.0 - BUILD_W;
-        click(&mut app, &mut cv, bar + 240.0, 360.0 - 35.0);
+        click(&mut app, &mut cv, bar + 240.0, 360.0 - 46.0);
         assert_eq!(app.scene.land.base(q), was);
 
         // Remove a stone, a plant and a decoration.
         app.furnish(false);
-        click(&mut app, &mut cv, bar + 145.0, 360.0 - 35.0);
+        click(&mut app, &mut cv, bar + 145.0, 360.0 - 46.0);
         assert!(app.tool == Some(Tool::Remove));
         let mut kinds = [0; 3];
         for _ in 0..60 {

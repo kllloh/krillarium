@@ -405,7 +405,7 @@ impl Scene {
             let p = vec3(q.x, self.land.base(q) + 0.02, q.y);
             if p.length() < 0.9 {
                 self.add(Mote { look: Look::Puff, v: d * 0.05 + Vec3::Y * 0.02, size: 0.03, grow: 0.05, life: 1.1, color: [0.95, 0.86, 0.66, 0.55], ..mote(Way::Drift, p) });
-                self.add(Mote { look: Look::Star, v: d * 0.06 + Vec3::Y * 0.09, size: 0.016, grow: -0.012, life: 0.9, glow: 0.0, color: tint(0xb07a2a, 1.0), ..mote(Way::Drift, p) });
+                self.add(Mote { look: Look::Star, v: d * 0.06 + Vec3::Y * 0.09, size: 0.016, grow: -0.012, life: 0.9, glow: 0.0, color: tint(0xf0b429, 1.0), ..mote(Way::Drift, p) });
             }
         }
     }
@@ -421,7 +421,7 @@ impl Scene {
             self.greet(p);
             for _ in 0..5 {
                 let v = vec3(self.rng.range(-0.05, 0.05), self.rng.range(0.02, 0.10), self.rng.range(-0.05, 0.05));
-                self.add(Mote { look: Look::Star, v, size: 0.018, grow: -0.012, life: 1.4, glow: 0.0, color: tint(0xb07a2a, 1.0), ..mote(Way::Drift, p) });
+                self.add(Mote { look: Look::Star, v, size: 0.018, grow: -0.012, life: 1.4, glow: 0.0, color: tint(0xf0b429, 1.0), ..mote(Way::Drift, p) });
             }
         }
     }
@@ -429,7 +429,7 @@ impl Scene {
     /// A soft wink of light where something was picked.
     pub fn greet(&mut self, p: Vec3) {
         let on = p + self.eye.view * (1.05 - p.dot(self.eye.view));
-        self.add(Mote { look: Look::Star, size: 0.05, grow: -0.05, life: 0.5, front: true, glow: 0.0, color: tint(0x8a5a22, 0.9), ..mote(Way::Drift, on) });
+        self.add(Mote { look: Look::Star, size: 0.05, grow: -0.05, life: 0.5, front: true, glow: 0.0, color: tint(0xffffff, 0.9), ..mote(Way::Drift, on) });
     }
 
     /// Tap the glass: ripples, and whatever is near takes fright.
@@ -445,13 +445,13 @@ impl Scene {
         let q = vec2(px - MID_X, MID_Y - py) / RS;
         let on = self.eye.right * q.x + self.eye.up * q.y + self.eye.view * 1.05;
         for (size, life) in [(0.16, 0.55), (0.10, 0.40)] {
-            self.add(Mote { look: Look::Ring, size: 0.015, grow: size, life, front: true, glow: 0.0, color: tint(0x3b2a1c, 0.7), ..mote(Way::Drift, on) });
+            self.add(Mote { look: Look::Ring, size: 0.015, grow: size, life, front: true, glow: 0.0, color: tint(0xffffff, 0.8), ..mote(Way::Drift, on) });
         }
         for i in 0..8 {
             let a = i as f32 / 8.0 * TAU + self.rng.range(-0.2, 0.2);
             let v = (self.eye.right * a.cos() + self.eye.up * a.sin()) * self.rng.range(0.16, 0.34);
             let size = self.rng.range(0.012, 0.024);
-            self.add(Mote { look: Look::Star, v, size, grow: -size, life: 0.6, front: true, glow: 0.0, color: tint(0x6b4a24, 0.9), turn: a, ..mote(Way::Drift, on) });
+            self.add(Mote { look: Look::Star, v, size, grow: -size, life: 0.6, front: true, glow: 0.0, color: tint(0xffffff, 0.9), turn: a, ..mote(Way::Drift, on) });
         }
         let (x, y, z) = (at.x * R + C, at.z * R + C, at.y * RZ + CZ);
         let scare = |id: f64, pos: &[f32; 3], vel: &mut [f32; 3], sleep: &mut f32| -> bool {
@@ -540,7 +540,7 @@ impl Scene {
         for i in 0..if liked { 5 } else { 1 } {
             let v = self.eye.right * self.rng.range(-0.05, 0.05) + Vec3::Y * self.rng.range(0.05, 0.11);
             let look = if liked { Look::Heart } else { Look::Cloud };
-            let color = if liked { tint([0xb8483e, 0xc9694c, 0xa83a48][i % 3], 1.0) } else { tint(0xa9a598, 1.0) };
+            let color = if liked { tint([0xef6a5b, 0xf28a73, 0xe5566d][i % 3], 1.0) } else { tint(0x93a2ac, 1.0) };
             let life = 1.5 + 0.2 * i as f32 + self.rng.f() * 0.4;
             self.add(Mote { look, v, size: if liked { 0.014 } else { 0.022 }, grow: 0.004, life, color, ..mote(Way::Drift, at) });
         }
@@ -562,7 +562,7 @@ impl Scene {
             let out = self.rng.range(0.03, 0.13) * strength;
             let v = vec3(a.cos() * out, self.rng.range(0.16, 0.42) * strength.sqrt(), a.sin() * out);
             let size = self.rng.range(0.004, 0.009);
-            self.add(Mote { look: Look::Drop, v, size, life: 1.6, color: tint(0xb4d0c8, 0.95), ..mote(Way::Splash, at + Vec3::Y * 0.006) });
+            self.add(Mote { look: Look::Drop, v, size, life: 1.6, color: tint(0xdff3f5, 0.95), ..mote(Way::Splash, at + Vec3::Y * 0.006) });
         }
     }
 
@@ -611,7 +611,7 @@ impl Scene {
     fn bubble(&mut self, at: Vec3) {
         let size = self.rng.range(0.005, 0.015) * if self.rng.f() > 0.85 { 1.6 } else { 1.0 };
         let v = Vec3::Y * self.rng.range(0.13, 0.22);
-        self.add(Mote { look: Look::Bubble, v, size, life: 12.0, color: tint(0xe4eee6, 0.95), turn: self.rng_turn(), ..mote(Way::Bubble, at) });
+        self.add(Mote { look: Look::Bubble, v, size, life: 12.0, color: tint(0xffffff, 0.85), turn: self.rng_turn(), ..mote(Way::Bubble, at) });
     }
     fn rng_turn(&self) -> f32 {
         (self.time * 91.7).fract() * TAU
@@ -1112,7 +1112,7 @@ impl Scene {
             if at.length() < 0.90 {
                 let v = Vec3::Y * 0.055 + self.eye.right * self.rng.range(0.005, 0.03);
                 let turn = self.rng.range(-0.25, 0.25);
-                self.add(Mote { look: Look::Zed, v, size: 0.010, grow: 0.016, life: 2.4, glow: 0.0, color: tint(0x4a4f5c, 0.95), turn, ..mote(Way::Drift, at) });
+                self.add(Mote { look: Look::Zed, v, size: 0.010, grow: 0.016, life: 2.4, glow: 0.0, color: tint(0x8b9aa5, 0.95), turn, ..mote(Way::Drift, at) });
             }
         }
         // Now and then an animal shows how it feels.
@@ -1128,9 +1128,9 @@ impl Scene {
             };
             let (at, v) = (to_globe(pos) + Vec3::Y * 0.045, Vec3::Y * 0.045);
             if up && mood > 0.74 {
-                self.add(Mote { look: Look::Heart, v, size: 0.010, grow: 0.005, life: 1.8, color: tint(0xb8483e, 0.95), ..mote(Way::Drift, at) });
+                self.add(Mote { look: Look::Heart, v, size: 0.010, grow: 0.005, life: 1.8, color: tint(0xef6a5b, 0.95), ..mote(Way::Drift, at) });
             } else if up && mood < 0.28 {
-                self.add(Mote { look: Look::Cloud, v: v * 0.2, size: 0.019, grow: 0.003, life: 3.0, color: tint(0xa9a598, 0.95), ..mote(Way::Drift, at) });
+                self.add(Mote { look: Look::Cloud, v: v * 0.2, size: 0.019, grow: 0.003, life: 3.0, color: tint(0x93a2ac, 0.95), ..mote(Way::Drift, at) });
             }
         }
         for p in sim.deaths.drain(..) {
@@ -1148,7 +1148,7 @@ impl Scene {
             let at = vec3(q.x * 0.75, self.rng.range(0.50, 0.80), q.y * 0.75);
             if at.length() < 0.86 && self.land.field(vec2(at.x, at.z)) < 0.5 {
                 let size = self.rng.range(0.007, 0.012);
-                self.add(Mote { look: Look::Streak, v: Vec3::Y * -0.55, size, life: 4.0, color: tint(0x7d979c, 0.85), ..mote(Way::Drop, at) });
+                self.add(Mote { look: Look::Streak, v: Vec3::Y * -0.55, size, life: 4.0, color: tint(0x9cc9d6, 0.7), ..mote(Way::Drop, at) });
             }
         }
         if self.rng.f() < mist * dt * 5.0 {
@@ -1363,7 +1363,7 @@ impl Scene {
             let size = 0.010 + 0.0035 * m.bites as f32;
             let fade = smooth(FRESH, FRESH - 4.0, m.age);
             let layer = if m.p.y < level { 1 } else { 2 };
-            f.sparks[layer].push(Spark::new(Look::Drop, m.p + Vec3::Y * size * 0.7, size * 1.16, tint(0x2b1d13, fade), 0.0, 1.0, 0.0));
+            f.sparks[layer].push(Spark::new(Look::Drop, m.p + Vec3::Y * size * 0.7, size * 1.16, tint(0xffffff, fade), 0.0, 1.0, 0.0));
             f.sparks[layer].push(Spark::new(Look::Drop, m.p + Vec3::Y * size * 0.7 + self.eye.view * 0.004, size, tint(m.treat.colour(), fade), 0.0, 1.0, 0.0));
             for i in 0..3 {
                 let t = (self.time * 0.35 + i as f32 / 3.0).fract();
@@ -1408,7 +1408,7 @@ impl Scene {
         let t = self.time;
         let day = 1.0 - dark;
         // Light falls from the lamp, with dust turning in it.
-        f.sparks[2].push(Spark::new(Look::Beam, vec3(0.0, 0.28, 0.0), 0.62, [1.0, 0.95, 0.76, 0.030 * day * self.glow.min(1.0)], 0.0, 1.0, 1.0));
+        f.sparks[2].push(Spark::new(Look::Beam, vec3(0.0, 0.28, 0.0), 0.62, [1.0, 0.95, 0.76, 0.018 * day * self.glow.min(1.0)], 0.0, 1.0, 1.0));
         f.sparks[3].push(Spark::new(Look::Glow, vec3(0.0, 0.89, 0.0) + self.eye.view * 0.4, 0.42, [1.0, 0.94, 0.74, 0.07 * day], 0.0, 0.5, 1.0));
         for i in 0..70 {
             let (a, b, c) = (pick(i, 1), pick(i, 2), pick(i, 3));
@@ -1479,7 +1479,7 @@ impl Scene {
                 let (look, color, size) = match kind {
                     0 => (Look::Leaf, tint([0xd99aa0, 0xeccfc6, 0xc97a6c][n], 0.85), 0.017),
                     1 => (Look::Leaf, tint([0xb9803e, 0x99513a, 0xc2a04e][n], 0.90), 0.026),
-                    _ => (if n == 0 { Look::Flake } else { Look::Glow }, if n == 0 { tint(0x8a93a0, 0.85) } else { [1.0, 1.0, 0.98, 0.95] }, 0.015),
+                    _ => (if n == 0 { Look::Flake } else { Look::Glow }, if n == 0 { tint(0xb9cad6, 0.9) } else { [1.0, 1.0, 0.98, 0.95] }, 0.015),
                 };
                 let size = size * (0.6 + 0.8 * c) * if close { 1.7 } else { 1.0 };
                 let stretch = if look == Look::Leaf { 1.0 - 0.5 * (t * (0.8 + c) + b * 30.0).sin().abs() } else { 1.0 };

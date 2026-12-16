@@ -468,19 +468,19 @@ impl Mesh {
 pub fn fittings() -> Mesh {
     let mut m = Mesh::default();
     let metal = Part { finish: SMOOTH, ..BODY };
-    let (teal, pale, deep) = (rgb(0xb8934e), rgb(0xd9bf85), rgb(0x7a5c30));
+    let (teal, pale, deep) = (rgb(0xe6e9e9), rgb(0xf2f4f4), rgb(0xd3d9da));
     m.lathe(64, &[(0.0, 0.905), (0.235, 0.905)], Part { finish: LAMP, ..BODY }, |_, _| Vec3::ONE);
     m.lathe(
         64,
         &[(0.235, 0.895), (0.290, 0.895), (0.306, 0.912), (0.306, 0.945), (0.292, 0.960), (0.270, 0.966), (0.262, 0.980), (0.235, 1.002), (0.185, 1.020), (0.120, 1.030), (0.0, 1.034)],
         metal,
-        |u, y| if y > 0.955 && y < 0.97 { deep } else if y < 0.95 && (u * 24.0).fract() < 0.5 { teal * 0.82 } else { teal },
+        |_, y| if y > 0.955 && y < 0.97 { deep } else { teal },
     );
     m.lathe(24, &[(0.050, 1.026), (0.028, 1.040), (0.044, 1.054), (0.046, 1.066), (0.034, 1.080), (0.0, 1.086)], metal, |_, _| pale);
-    let (wood, light, dark) = (rgb(0x7a5136), rgb(0xa87a50), rgb(0x573723));
+    let (wood, light, dark) = (rgb(0xc59f78), rgb(0xd0ad88), rgb(0xb58d66));
     let grain = move |u: f32, y: f32| {
         let k = noise(u * 60.0 + 3.0, y * 22.0 + 20.0);
-        if y > -0.865 { light } else if y < -0.965 { dark } else { wood.lerp(light, k * 0.55) }
+        if y > -0.865 { light } else if y < -0.965 { dark } else { wood.lerp(light, k * 0.3) }
     };
     m.lathe(
         72,

@@ -53,7 +53,8 @@ fn arg(name: &str) -> Option<String> {
 /// Everything needed to put a frame on the screen.
 struct Screen {
     gfx: Gfx,
-    font: mq::Font,
+    plain: mq::Font,
+    bold: mq::Font,
     cv: Canvas,
     pace: Pace,
 }
@@ -101,9 +102,13 @@ impl Pace {
 impl Screen {
     fn new() -> Result<Screen, String> {
         let gfx = Gfx::new(unsafe { mq::get_internal_gl() }.quad_context).map_err(|e| format!("{e}"))?;
-        let mut font = mq::load_ttf_font_from_bytes(include_bytes!("../assets/STIXGeneralBol.ttf")).map_err(|e| format!("{e}"))?;
-        font.set_filter(mq::FilterMode::Linear);
-        Ok(Screen { gfx, font, cv: Canvas::new(MIN_W, MIN_H), pace: Pace::new() })
+        let load = |bytes: &[u8]| {
+            let mut font = mq::load_ttf_font_from_bytes(bytes).map_err(|e| format!("{e}"))?;
+            font.set_filter(mq::FilterMode::Linear);
+            Ok::<_, String>(font)
+        };
+        let (plain, bold) = (load(include_bytes!("../assets/Inter-Medium.ttf"))?, load(include_bytes!("../assets/Inter-SemiBold.ttf"))?);
+        Ok(Screen { gfx, plain, bold, cv: Canvas::new(MIN_W, MIN_H), pace: Pace::new() })
     }
     /// Real pixels per window unit, and per point.
     fn scale() -> (f32, f32) {
@@ -120,7 +125,7 @@ impl Screen {
         let gl = unsafe { mq::get_internal_gl() };
         self.gfx.draw(gl.quad_context, &app.scene.land, &app.scene.burrows, &frame, (pw, ph), self.pace.detail);
         self.gfx.shapes(gl.quad_context, (pw, ph), &self.cv.shapes(k));
-        self.cv.write(&self.font, k, dpi);
+        self.cv.write(&self.plain, &self.bold, k, dpi);
     }
 }
 
@@ -134,7 +139,7 @@ async fn run() {
                 panic!("{e}");
             }
             loop {
-                mq::clear_background(mq::Color::from_hex(0xebdfc1));
+                mq::clear_background(mq::Color::from_hex(0xebefef));
                 mq::draw_text("Sorry, Krillarium could not start its graphics on this device.", 20.0, 40.0, 24.0, mq::BLACK);
                 mq::next_frame().await;
             }
