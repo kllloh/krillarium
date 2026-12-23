@@ -48,8 +48,8 @@ impl Audio {
 
     pub fn update(&mut self, mix: Mix, dt: f32) {
         for i in 0..LAYERS {
-            let next = self.now[i] + (mix[i] - self.now[i]) * (dt * 1.5).min(1.0);
-            let next = if (next - mix[i]).abs() < 0.002 { mix[i] } else { next };
+            let next = self.now[i] + (mix[i] - self.now[i]) * (dt * 0.7).min(1.0);
+            let next = if (next - mix[i]).abs() < 0.001 { mix[i] } else { next };
             if next != self.now[i] {
                 set_sound_volume(&self.layers[i], next);
                 self.now[i] = next;
@@ -58,10 +58,10 @@ impl Audio {
     }
     pub fn play(&self, c: Cue) {
         let volume = match c {
-            Cue::Glass => 0.30,
-            Cue::Plip => 0.35,
-            Cue::Splash => 0.35,
-            Cue::Chime => 0.40,
+            Cue::Glass => 0.26,
+            Cue::Plip => 0.24,
+            Cue::Splash => 0.26,
+            Cue::Chime => 0.30,
         };
         play_sound(&self.cues[c as usize], PlaySoundParams { looped: false, volume });
     }
@@ -80,20 +80,27 @@ impl Loop {
             self.0[(start + i) % n] += f(i as f32 / RATE as f32);
         }
     }
-    /// A tone that fits the loop a whole number of times, so it never clicks.
-    fn hum(&mut self, hz: f32, loud: f32, swells: f32, phase: f32) {
-        let n = self.0.len() as f64;
-        let turns = (hz as f64 * n / RATE as f64).round();
-        // Each tone is a point going round a circle, which is far quicker
-        // than asking for a sine at every sample.
-        let spin = |turns: f64| (turns * std::f64::consts::TAU / n).sin_cos();
-        let ((ts, tc), (ss, sc)) = (spin(turns), spin(swells as f64));
-        let (mut tone, mut swell) = ((phase as f64).sin_cos(), (phase as f64).sin_cos());
-        for s in &mut self.0 {
-            *s += loud * (0.6 + 0.4 * swell.0 as f32) * tone.0 as f32;
+    /// A soft tone that swells up and dies away over `seconds`. Two of these,
+    /// half a length apart, add up to a steady loudness. Each is a point going
+    /// round a circle, which is far quicker than asking for a sine every time.
+    fn pad(&mut self, at: f32, seconds: f32, hz: f32, loud: f32) {
+        let len = self.0.len();
+        let n = (seconds * RATE as f32) as usize;
+        let start = ((at * RATE as f32) as i64).rem_euclid(len as i64) as usize;
+        let spin = |turns: f64| (turns * std::f64::consts::TAU).sin_cos();
+        let ((ts, tc), (ws, wc)) = (spin(hz as f64 / RATE as f64), spin(1.0 / n as f64));
+        let (mut tone, mut swell) = ((0.0f64, 1.0f64), (0.0f64, 1.0f64));
+        for i in 0..n {
+            // A trace of the octave above, for warmth.
+            let wave = tone.0 + 0.10 * 2.0 * tone.0 * tone.1;
+            self.0[(start + i) % len] += loud * (0.5 - 0.5 * swell.1 as f32) * wave as f32;
             tone = (tone.0 * tc + tone.1 * ts, tone.1 * tc - tone.0 * ts);
-            swell = (swell.0 * sc + swell.1 * ss, swell.1 * sc - swell.0 * ss);
+            swell = (swell.0 * wc + swell.1 * ws, swell.1 * wc - swell.0 * ws);
         }
+    }
+    /// One mellow struck note.
+    fn bell(&mut self, at: f32, hz: f32, loud: f32) {
+        self.add(at, 4.0, |t| loud * ping(t, 0.045, 1.05, 4.0) * ((TAU * hz * t).sin() + 0.12 * (-t * 2.5).exp() * (TAU * hz * 2.0 * t).sin()));
     }
     /// Filtered noise, with the tail blended into the head to hide the join.
     fn hiss(&mut self, rng: &mut Rng, low: f32, high: f32, loud: impl Fn(f32) -> f32) {
@@ -124,89 +131,106 @@ impl Loop {
     }
 }
 
-/// Quick attack, then an exponential fade that truly reaches zero by `end`.
+/// A gentle swell in, then a long fade that truly reaches zero by `end`.
 fn ping(t: f32, attack: f32, fade: f32, end: f32) -> f32 {
-    (t / attack).min(1.0) * (-t / fade).exp() * ((end - t) / (end * 0.2)).clamp(0.0, 1.0)
+    let rise = (t / attack).min(1.0);
+    rise * rise * (3.0 - 2.0 * rise) * (-t / fade).exp() * ((end - t) / (end * 0.2)).clamp(0.0, 1.0)
+}
+
+/// Every note in here belongs to D major, and most to its five-note scale, so
+/// whatever plays together agrees.
+const D: f32 = 146.83;
+fn note(steps: i32) -> f32 {
+    D * 2f32.powf(steps as f32 / 12.0)
+}
+/// Seconds that each chord lasts, and how many there are in a loop.
+const BAR: f32 = 8.0;
+const BARS: usize = 4;
+
+/// One season's music: soft chords that melt into one another, and now and then
+/// a single low, bell-like note with a faint echo.
+fn music(season: usize, rng: &mut Rng) -> Vec<f32> {
+    // Semitones above D. Neighbouring chords share notes, so little moves.
+    let chords: [[i32; 4]; BARS] = [
+        [[-12, 0, 7, 14], [-7, 0, 9, 14], [-12, 0, 7, 16], [-5, 2, 7, 14]], // spring: open
+        [[-7, 0, 9, 12], [-12, 0, 4, 9], [-7, 2, 5, 12], [-12, 0, 7, 9]],   // summer: warm
+        [[-3, 0, 4, 9], [-7, 0, 4, 12], [-12, 0, 7, 9], [-5, 2, 7, 11]],    // autumn: wistful
+        [[-12, -5, 2, 7], [-7, 0, 2, 9], [-12, -5, 0, 7], [-7, 0, 5, 9]],   // winter: low and bare
+    ][season];
+    let mut l = Loop::new(BAR * BARS as f32);
+    for (n, chord) in chords.iter().enumerate() {
+        for (k, steps) in chord.iter().enumerate() {
+            let loud = 0.085 / (1.0 + k as f32 * 0.30);
+            // Chords overlap by half, and always add up to the same loudness.
+            l.pad(n as f32 * BAR - BAR * 0.5, BAR * 2.0, note(*steps), loud);
+            l.pad(n as f32 * BAR - BAR * 0.5, BAR * 2.0, note(*steps) * 1.0009, loud * 0.5);
+        }
+        for _ in 0..[2, 2, 1, 1][season] {
+            // An unhurried tune made of the chord's own upper notes.
+            let steps = chord[1 + (rng.f() * 3.0) as usize % 3] + 12;
+            let at = n as f32 * BAR + rng.range(1.0, BAR - 1.0);
+            for (echo, loud) in [(0.0, 0.050), (0.62, 0.020), (1.24, 0.008f32)] {
+                l.bell(at + echo, note(steps), loud);
+            }
+        }
+    }
+    l.0
 }
 
 fn layer(i: usize) -> Vec<f32> {
     let mut rng = Rng::new(i as u64 * 31 + 7);
     match i {
-        // Slow chords: open in spring, warm in summer, minor in autumn, bare in winter.
-        0..=3 => {
-            let notes: &[f32] = [
-                &[146.8, 220.0, 293.7, 329.6, 440.0][..],
-                &[98.0, 196.0, 246.9, 293.7, 440.0][..],
-                &[110.0, 164.8, 246.9, 261.6, 392.0][..],
-                &[123.5, 185.0, 293.7, 554.4][..],
-            ][i];
-            let mut l = Loop::new(16.0);
-            for (k, &hz) in notes.iter().enumerate() {
-                let loud = 0.16 / (1.0 + k as f32 * 0.35);
-                let (swells, phase) = ((1 + k % 3) as f32, k as f32 * 1.9);
-                l.hum(hz, loud, swells, phase);
-                l.hum(hz * 1.0018, loud * 0.7, swells, phase + 1.0);
-                l.hum(hz * 2.0, loud * 0.12, swells, phase);
-            }
-            l.0
-        }
-        // Water moving in the globe.
+        0..=3 => music(i, &mut rng),
+        // Water moving in the globe, slow as breathing.
         4 => {
-            let mut l = Loop::new(12.0);
-            l.hiss(&mut rng, 120.0, 420.0, |p| 1.5 + 0.6 * (p * 2.0).sin() + 0.4 * (p * 5.0 + 1.0).sin());
-            l.0
-        }
-        // The air stone: a patter of small rising blips.
-        5 => {
-            let mut l = Loop::new(9.0);
-            for _ in 0..150 {
-                let (at, hz, loud) = (rng.range(0.0, 9.0), rng.range(320.0, 900.0), rng.range(0.04, 0.16));
-                l.add(at, 0.09, |t| loud * ping(t, 0.004, 0.022, 0.09) * (TAU * (hz * t + hz * 4.0 * t * t)).sin());
-            }
-            l.0
-        }
-        // Fine mist.
-        6 => {
-            let mut l = Loop::new(8.0);
-            l.hiss(&mut rng, 1500.0, 5000.0, |p| 0.16 + 0.03 * (p * 3.0).sin());
-            for _ in 0..90 {
-                let (at, hz, loud) = (rng.range(0.0, 8.0), rng.range(1800.0, 3600.0), rng.range(0.01, 0.05));
-                l.add(at, 0.03, |t| loud * ping(t, 0.001, 0.007, 0.03) * (TAU * hz * t).sin());
-            }
-            l.0
-        }
-        // Night insects: three of them, each keeping its own time.
-        7 => {
-            let mut l = Loop::new(12.0);
-            for (hz, gap, loud, at) in [(3900.0, 1.0, 0.10, 0.1), (4350.0, 1.5, 0.07, 0.6), (3500.0, 2.4, 0.05, 1.1f32)] {
-                for n in 0..(12.0 / gap) as i32 {
-                    for pulse in 0..4 {
-                        let at = at + n as f32 * gap + pulse as f32 * 0.055;
-                        l.add(at, 0.045, |t| loud * (t / 0.045 * TAU / 2.0).sin().powi(2) * (TAU * hz * t).sin());
-                    }
-                }
-            }
-            l.0
-        }
-        // A few distant birds.
-        8 => {
             let mut l = Loop::new(20.0);
-            for _ in 0..9 {
-                let (at, base) = (rng.range(0.0, 20.0), rng.range(2100.0, 3100.0));
-                let bend = rng.range(-900.0, 1400.0);
-                for k in 0..2 + (rng.f() * 3.0) as i32 {
-                    let loud = 0.10 / (1.0 + k as f32 * 0.4);
-                    l.add(at + k as f32 * 0.17, 0.13, |t| {
-                        loud * (t / 0.13 * TAU / 2.0).sin().powi(2) * (TAU * (base * t + bend * t * t)).sin()
+            l.hiss(&mut rng, 70.0, 260.0, |p| 1.5 + 0.55 * (p * 2.0).sin() + 0.25 * (p * 3.0 + 1.0).sin());
+            l.0
+        }
+        // The air stone: a few round, low bubbles.
+        5 => {
+            let mut l = Loop::new(14.0);
+            for _ in 0..52 {
+                let (at, hz, loud) = (rng.range(0.0, 14.0), rng.range(190.0, 430.0), rng.range(0.03, 0.10));
+                l.add(at, 0.26, |t| loud * ping(t, 0.022, 0.060, 0.26) * (TAU * (hz * t + hz * 0.9 * t * t)).sin());
+            }
+            l.0
+        }
+        // Fine mist, like far-off rain.
+        6 => {
+            let mut l = Loop::new(16.0);
+            l.hiss(&mut rng, 350.0, 1300.0, |p| 0.22 + 0.05 * (p * 2.0).sin());
+            l.0
+        }
+        // Night insects: a soft, slow purr from two of them, far away.
+        7 => {
+            let mut l = Loop::new(16.0);
+            for (hz, gap, loud, at) in [(1760.0, 3.2, 0.050, 0.4), (1480.0, 5.333, 0.034, 2.1f32)] {
+                for n in 0..(16.0 / gap + 0.1) as i32 {
+                    l.add(at + n as f32 * gap, 1.3, |t| {
+                        let swell = (t / 1.3 * TAU / 2.0).sin().powi(2);
+                        loud * swell * (0.62 - 0.38 * (TAU * 13.0 * t).cos()) * (TAU * hz * t).sin()
                     });
                 }
             }
             l.0
         }
-        // Winter wind outside.
+        // A distant bird, with a low two-note call.
+        8 => {
+            let mut l = Loop::new(32.0);
+            for (n, (high, low)) in [(31, 28), (28, 24), (33, 31), (28, 26)].into_iter().enumerate() {
+                let at = n as f32 * 8.0 + rng.range(0.5, 5.0);
+                for (k, steps) in [(0.0, high), (0.42, low)] {
+                    let hz = note(steps);
+                    l.add(at + k, 0.55, |t| 0.055 * (t / 0.55 * TAU / 2.0).sin().powi(2) * (TAU * hz * t + 0.25 * (TAU * 4.5 * t).sin()).sin());
+                }
+            }
+            l.0
+        }
+        // Winter wind outside, well beyond the window.
         _ => {
-            let mut l = Loop::new(16.0);
-            l.hiss(&mut rng, 220.0, 620.0, |p| 1.2 + 0.6 * (p * 2.0).sin() + 0.35 * (p * 3.0 + 2.0).sin());
+            let mut l = Loop::new(24.0);
+            l.hiss(&mut rng, 110.0, 360.0, |p| 1.2 + 0.55 * (p * 2.0).sin() + 0.25 * (p * 3.0 + 2.0).sin());
             l.0
         }
     }
@@ -215,28 +239,30 @@ fn layer(i: usize) -> Vec<f32> {
 fn cue(c: Cue) -> Vec<f32> {
     let mut rng = Rng::new(5);
     let mut l = Loop::new(match c {
-        Cue::Plip => 0.2,
-        Cue::Splash => 0.7,
-        Cue::Glass => 0.6,
-        Cue::Chime => 1.6,
+        Cue::Plip => 0.5,
+        Cue::Splash => 1.2,
+        Cue::Glass => 1.0,
+        Cue::Chime => 3.2,
     });
     match c {
+        // A fingertip on thick glass.
         Cue::Glass => {
-            for (hz, loud, fade) in [(1870.0, 0.35, 0.10), (3120.0, 0.18, 0.06), (4790.0, 0.08, 0.03f32)] {
-                l.add(0.0, 0.59, |t| loud * ping(t, 0.002, fade, 0.59) * (TAU * hz * t).sin());
+            for (hz, loud, fade) in [(note(12), 0.34, 0.16), (note(24), 0.10, 0.09), (note(31), 0.04, 0.05f32)] {
+                l.add(0.0, 0.98, |t| loud * ping(t, 0.012, fade, 0.98) * (TAU * hz * t).sin());
             }
         }
-        Cue::Plip => l.add(0.0, 0.19, |t| 0.5 * ping(t, 0.004, 0.04, 0.19) * (TAU * (480.0 * t + 2600.0 * t * t)).sin()),
+        Cue::Plip => l.add(0.0, 0.48, |t| 0.42 * ping(t, 0.016, 0.075, 0.48) * (TAU * (300.0 * t + 420.0 * t * t)).sin()),
         Cue::Splash => {
-            let mut low = 0.0;
+            let (mut low, mut lower) = (0.0, 0.0);
             for (i, s) in l.0.iter_mut().enumerate() {
-                low += (rng.f() * 2.0 - 1.0 - low) * 0.22;
-                *s = 1.1 * low * ping(i as f32 / RATE as f32, 0.03, 0.16, 0.69);
+                low += (rng.f() * 2.0 - 1.0 - low) * 0.10;
+                lower += (low - lower) * 0.10;
+                *s = 2.6 * lower * ping(i as f32 / RATE as f32, 0.12, 0.26, 1.18);
             }
         }
         Cue::Chime => {
-            for (k, hz) in [587.3, 740.0, 880.0f32].into_iter().enumerate() {
-                l.add(k as f32 * 0.13, 1.3, |t| 0.22 * ping(t, 0.006, 0.35, 1.3) * ((TAU * hz * t).sin() + 0.2 * (TAU * hz * 3.0 * t).sin()));
+            for (k, steps) in [12, 16, 19].into_iter().enumerate() {
+                l.add(k as f32 * 0.24, 2.6, |t| 0.17 * ping(t, 0.030, 0.75, 2.6) * ((TAU * note(steps) * t).sin() + 0.08 * (TAU * note(steps) * 2.0 * t).sin()));
             }
         }
     }
@@ -275,7 +301,11 @@ mod tests {
             let rms = (s.iter().map(|x| x * x).sum::<f32>() / s.len() as f32).sqrt();
             let step = s.windows(2).fold(0.0f32, |a, w| a.max((w[1] - w[0]).abs()));
             let seam = (s[0] - s[s.len() - 1]).abs();
-            println!("layer {i}: peak {peak:.2} rms {rms:.3} step {step:.3} seam {seam:.3}");
+            // How bright it is: the pitch of a plain tone that moves as fast.
+            let quick = (s.windows(2).map(|w| (w[1] - w[0]).powi(2)).sum::<f32>() / s.len() as f32).sqrt();
+            let bright = quick / rms * RATE as f32 / TAU;
+            println!("layer {i}: peak {peak:.2} rms {rms:.3} step {step:.3} seam {seam:.3} bright {bright:.0} Hz");
+            assert!(bright < 1900.0, "layer {i} is shrill: {bright}");
             assert!(s.iter().all(|x| x.is_finite()) && peak < 0.95, "layer {i} peak {peak}");
             assert!(rms > 0.002, "layer {i} is silent");
             assert!(seam <= step, "layer {i} clicks: {seam} against {step}");

@@ -398,7 +398,7 @@ async fn shot(mut screen: Screen, path: &str) {
     }
     if let Some(kind) = arg("--pov") {
         let hops: usize = arg("--hop").map_or(0, |h| h.parse().unwrap());
-        for _ in 0..=hops * 4 + ["krill", "beetle", "firefly", "ant"].iter().position(|k| *k == kind).unwrap() {
+        for _ in 0..=hops * 6 + ["krill", "beetle", "firefly", "ant", "spider", "perch"].iter().position(|k| *k == kind).unwrap() {
             app.ride_next(1);
         }
         if let Some((x, y)) = arg("--look").and_then(|a| a.split_once(',').map(|(x, y)| (x.parse().unwrap(), y.parse().unwrap()))) {

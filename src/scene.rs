@@ -119,6 +119,8 @@ pub struct Scene {
     beads: Vec<Bead>,
     /// Smoothed headings, so that creatures turn rather than flip.
     facing: Vec<(f64, Vec3)>,
+    /// Who has been caught lately, and by what.
+    pub caught: Vec<(f64, BugKind)>,
     /// Whose eyes the globe is seen through, if anyone's.
     pub rider: Option<f64>,
     pub time: f32,
@@ -159,6 +161,7 @@ impl Scene {
             ripples: vec![],
             beads: (0..140).map(|_| Bead { around: rng.f(), fall: rng.f(), size: rng.f() }).collect(),
             facing: vec![],
+            caught: vec![],
             rider: None,
             time: 0.0,
             eye: Eye::at(0.0),
@@ -254,7 +257,11 @@ impl Scene {
                 let b = sim.bugs.iter().find(|b| b.lifespan == id && b.placed)?;
                 let p = to_globe(b.pos);
                 let d = if b.kind == BugKind::Ant { facing(id) * ant_size(b) * 0.3 } else { Vec3::ZERO };
-                (p - d, p + d, if b.kind == BugKind::Ant { 0.018 } else { 0.034 })
+                if b.kind == BugKind::Perch {
+                    let d = facing(id) * perch_size(b) * 0.40;
+                    return Some((p - d, p + d, perch_size(b) * 0.22));
+                }
+                (p - d, p + d, [0.034, 0.034, 0.018, 0.036, 0.0][b.kind as usize])
             }
             Subject::Fern(i) => {
                 let (q, form) = (l.ferns[i].0, species::bank(l.ferns[i].0, l.ferns[i].1).0);
@@ -531,7 +538,7 @@ impl Scene {
             let guest = if m.wet {
                 sim.krill.iter().find(|k| near(k.pos, k.placed && k.sleep < 0.4) && eager(k.temper.buzz.abs())).map(|k| k.lifespan)
             } else {
-                sim.bugs.iter().find(|b| near(b.pos, b.placed && !b.errand.below && b.sleep < 0.4) && eager(b.temper.buzz.abs())).map(|b| b.lifespan)
+                sim.bugs.iter().find(|b| near(b.pos, b.placed && b.kind != BugKind::Perch && !b.errand.below && b.sleep < 0.4) && eager(b.temper.buzz.abs())).map(|b| b.lifespan)
             };
             if let Some(id) = guest.filter(|_| m.age > 0.6) {
                 // One mouthful at a time, so that others get their share.
@@ -659,6 +666,7 @@ impl Scene {
         }
 
         let mut rng = self.rng.clone();
+        let hunts = self.hunts(sim, speed);
         let gasping = sim.oxygen() < 0.4;
         // In time-lapse the nights flash by, so everyone stays up.
         let naps = speed < 4.0;
@@ -666,7 +674,8 @@ impl Scene {
         for (k, bed) in sim.krill.iter_mut().zip(beds) {
             let goal = bed as u8 as f32;
             k.sleep = if k.placed { k.sleep + (goal - k.sleep).clamp(-dt * 0.7, dt * 0.5) } else { goal };
-            self.swim(k, level, gasping, dt, &mut rng);
+            let urge = hunts.iter().find(|h| h.prey == k.lifespan).and_then(|h| h.flight(k.pos, 34.0));
+            self.swim(k, level, gasping, 1.0, urge, dt, &mut rng);
         }
         self.scraps = sim.litter as f32;
         let site = self.land.nest.as_ref().map(|n| n.angle);
@@ -691,8 +700,20 @@ impl Scene {
         let vigour = ((sim.temp as f32 - 6.0) / 14.0).clamp(0.15, 1.2);
         let beds: Vec<bool> = sim.bugs.iter().map(|b| naps && (sim.bedtime(b.kind == BugKind::Firefly, b.lifespan) || b.temper.buzz < -0.45)).collect();
         for (b, bed) in sim.bugs.iter_mut().zip(beds) {
+            let hunt = hunts.iter().find(|h| h.hunter == b.lifespan);
+            if b.kind == BugKind::Perch {
+                let goal = (bed && !gasping && hunt.is_none()) as u8 as f32;
+                b.sleep = if b.placed { b.sleep + (goal - b.sleep).clamp(-dt * 0.7, dt * 0.5) } else { goal };
+                let mut fish = b.as_swimmer();
+                self.swim(&mut fish, level, gasping, 1.8, hunt.map(|h| h.approach(b.pos, 30.0)), dt, &mut rng);
+                (b.pos, b.vel, b.phase, b.placed) = (fish.pos, fish.vel, fish.phase, fish.placed);
+                continue;
+            }
             let loaded = b.errand.load && b.errand.below;
-            self.roam(b, level, vigour, bed, dt, &mut rng);
+            // The last half second of a spider's hunt is one leap.
+            b.errand.leap = hunt.filter(|h| b.kind == BugKind::Spider && h.left < 0.5 && h.apart() < 40.0).map_or(0.0, |h| 1.0 - h.left / 0.5);
+            let urge = hunt.map(|h| h.approach(b.pos, 15.0)).or_else(|| hunts.iter().find(|h| h.prey == b.lifespan).and_then(|h| h.flight(b.pos, 9.0)));
+            self.roam(b, level, vigour, bed, urge, dt, &mut rng);
             if b.kind == BugKind::Ant && b.placed {
                 let p = to_globe(b.pos);
                 if !b.errand.below && b.sleep < 0.5 {
@@ -731,8 +752,35 @@ impl Scene {
         }
     }
 
-    fn swim(&self, k: &mut Krill, level: f32, gasping: bool, dt: f32, rng: &mut Rng) {
-        let free = |p: [f32; 3]| inside(p, 0.92) && p[2] < level - 3.2 && self.land.h(p[0], p[1]) < p[2] - 3.0;
+    /// Every hunt that is on, with how long it has left to run on this screen.
+    /// Tells the hunters whose quarry is out of reach.
+    fn hunts(&self, sim: &mut Sim, speed: f32) -> Vec<Hunt> {
+        let mut all = vec![];
+        for i in 0..sim.bugs.len() {
+            let (b, c) = (&sim.bugs[i], sim.bugs[i].chase);
+            if !b.placed || c.quarry == 0.0 {
+                continue;
+            }
+            let prey = if b.kind == BugKind::Perch {
+                sim.krill.iter().find(|k| k.lifespan == c.quarry && k.placed).map(|k| k.pos)
+            } else {
+                sim.bugs.iter().find(|b| b.lifespan == c.quarry && b.placed).map(|b| b.pos)
+            };
+            let Some(to) = prey else { continue };
+            let left = c.left.max(0.0) as f32 * crate::ui::DAY_SECONDS as f32 / speed.max(0.1) * speed.sqrt().min(1.8);
+            let h = Hunt { hunter: b.lifespan, prey: c.quarry, from: b.pos, to, left };
+            // In time-lapse nobody could cross the globe in time, so let it be.
+            sim.bugs[i].chase.far = speed < 4.0 && h.apart() > 22.0;
+            all.push(h);
+        }
+        all
+    }
+
+    /// Move one swimmer. `room` is how much water it needs around it, beside a
+    /// krill, and `urge` is where it must go if it is hunting or hunted.
+    #[allow(clippy::too_many_arguments)]
+    fn swim(&self, k: &mut Krill, level: f32, gasping: bool, room: f32, urge: Option<[f32; 3]>, dt: f32, rng: &mut Rng) {
+        let free = |p: [f32; 3]| inside(p, 0.92) && p[2] < level - 3.2 * room && self.land.h(p[0], p[1]) < p[2] - 3.0 * room;
         if !k.placed {
             for _ in 0..300 {
                 let (x, y) = (rng.range(0.0, SPAN), rng.range(0.0, SPAN));
@@ -746,23 +794,26 @@ impl Scene {
             return;
         }
         let sleep = k.sleep.max(0.0);
-        k.phase += dt * (5.0 + (k.vel[0].abs() + k.vel[1].abs()) * 0.3) * (1.0 - 0.9 * sleep);
-        // Each krill wanders at its own changing pace, with a dart now and then,
-        // and rises to gasp when air is short.
+        k.phase += dt * (3.0 + (k.vel[0].abs() + k.vel[1].abs()) * 0.17) * (1.0 - 0.9 * sleep);
+        // Each krill glides along at its own changing pace, a little quicker now
+        // and then, and rises to gasp when air is short.
         let own = k.lifespan as f32;
         let nature = Nature::of(k.lifespan);
         let spirit = spirited(&k.temper, nature);
-        let pace = (23.0 + 18.0 * noise(own * 3.0, self.time * 0.25)) * spirit;
+        let pace = (13.0 + 9.0 * noise(own * 3.0, self.time * 0.14)) * spirit.min(1.5);
         let restless = if nature == Nature::Playful || k.temper.buzz > 0.3 { 0.14 } else { 0.0 };
-        let dart = 1.0 + 2.2 * (1.0 - sleep) * smooth(0.80 - restless, 0.90 - restless, noise(own * 5.0 + 40.0, self.time * 0.9));
+        let dart = 1.0 + 0.6 * (1.0 - sleep) * smooth(0.70 - restless, 0.95 - restless, noise(own * 5.0 + 40.0, self.time * 0.3));
         let speed = pace * dart * if gasping { 0.5 } else { 1.0 } * (1.0 - 0.95 * sleep);
-        let a = (noise(own * 7.0, self.time * 0.16) * 3.0 + own) * TAU;
-        let lift = if gasping { (level - 4.0 - k.pos[2]) * 1.2 } else { (noise(own * 9.0, self.time * 0.30) - 0.5) * 44.0 };
+        let a = (noise(own * 7.0, self.time * 0.08) * 3.0 + own) * TAU;
+        let lift = if gasping { (level - 4.0 - k.pos[2]) * 1.2 } else { (noise(own * 9.0, self.time * 0.16) - 0.5) * 24.0 };
         let mut want = [a.cos() * speed, a.sin() * speed, lift];
         if let Some(s) = self.smell(k.pos, true).filter(|_| !gasping && sleep < 0.3) {
             let d = [0, 1, 2].map(|i| s[i] + if i == 2 { 4.0 } else { 0.0 } - k.pos[i]);
             let far = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt().max(1.0);
-            want = d.map(|v| v / far * (far * 2.5).min(46.0));
+            want = d.map(|v| v / far * (far * 2.0).min(28.0));
+        }
+        if let Some(u) = urge {
+            want = u;
         }
         // Turn back towards open water before reaching the glass or the bank.
         let ahead = [0, 1, 2].map(|i| k.pos[i] + k.vel[i] * 0.7);
@@ -791,10 +842,10 @@ impl Scene {
             }
         }
         // Sleepers sink to a resting place just off the bottom, and hang there.
-        let bed = self.land.h(k.pos[0], k.pos[1]) + 6.0 + 12.0 * (own * 3.3).fract();
+        let bed = self.land.h(k.pos[0], k.pos[1]) + 6.0 * room + 12.0 * (own * 3.3).fract();
         want[2] += (((bed - k.pos[2]) * 0.5).clamp(-13.0, 13.0) - want[2]) * sleep;
         for i in 0..3 {
-            k.vel[i] += (want[i] - k.vel[i]) * (dt * 2.6).min(1.0);
+            k.vel[i] += (want[i] - k.vel[i]) * (dt * if urge.is_some() { 6.0 } else { 1.7 }).min(1.0);
         }
         // The whole step if it can, or else slide along what is in the way.
         let whole = [0, 1, 2].map(|i| k.pos[i] + k.vel[i] * dt);
@@ -842,11 +893,12 @@ impl Scene {
             }
         }
         // The pond may have dropped; sink with it rather than sit in the air.
-        k.pos[2] += (k.pos[2].min(level - 3.5) - k.pos[2]) * (dt * 6.0).min(1.0);
+        k.pos[2] += (k.pos[2].min(level - 3.5 * room) - k.pos[2]) * (dt * 6.0).min(1.0);
         k.pos[2] = k.pos[2].min(level - 0.5);
     }
 
-    fn roam(&self, b: &mut Bug, level: f32, vigour: f32, bedtime: bool, dt: f32, rng: &mut Rng) {
+    #[allow(clippy::too_many_arguments)]
+    fn roam(&self, b: &mut Bug, level: f32, vigour: f32, bedtime: bool, urge: Option<[f32; 3]>, dt: f32, rng: &mut Rng) {
         let flies = b.kind == BugKind::Firefly;
         let ant = b.kind == BugKind::Ant;
         if let Some(nest) = self.land.nest.as_ref().filter(|_| ant) {
@@ -888,7 +940,13 @@ impl Scene {
         // Beetles walk a little, then stop to chew.
         let sleep = b.sleep.max(0.0);
         let spirit = spirited(&b.temper, Nature::of(b.lifespan));
-        let pace = vigour * spirit * if flies { 14.0 } else if ant { 6.0 } else if noise(own, b.phase * 0.4) > 0.45 { 5.0 } else { 0.0 };
+        let pace = vigour * spirit * match b.kind {
+            BugKind::Firefly => 14.0,
+            BugKind::Ant => 6.0,
+            // A spider waits and watches, then goes in short quick runs.
+            BugKind::Spider => 13.0 * smooth(0.56, 0.62, noise(own, b.phase * 0.9)),
+            _ => if noise(own, b.phase * 0.4) > 0.45 { 5.0 } else { 0.0 },
+        };
         b.phase += dt * vigour * (1.0 - sleep);
         let mut want = [a.cos() * pace, a.sin() * pace, 0.0];
         if flies {
@@ -915,13 +973,16 @@ impl Scene {
             let pace = (far * 1.8).min(if flies { 24.0 } else if ant { 9.0 } else { 13.0 }) * vigour;
             want = [d[0] / far * pace, d[1] / far * pace, if flies { d[2] * 1.2 } else { 0.0 }];
         }
+        if let Some(u) = urge.filter(|_| sleep < 0.5) {
+            want = [u[0], u[1], 0.0];
+        }
         let mut goal = 0.0;
         let mut drowse = 0.5;
         if treat.is_some() && b.sleep <= 0.0 {
             // Nothing puts off bedtime like a treat.
         } else if ant && self.land.nest.is_some() {
             // It sleeps when it gets home.
-        } else if bedtime && b.sleep >= 0.0 {
+        } else if bedtime && b.sleep >= 0.0 && b.chase.quarry == 0.0 {
             // Off to bed: in a castle if there is one, or else beetles go under
             // the nearest fern and fireflies up on one.
             goal = 1.0;
@@ -937,7 +998,7 @@ impl Scene {
         }
         b.sleep += (goal - b.sleep).clamp(-dt * 0.7, dt * drowse);
         for i in 0..3 {
-            b.vel[i] += (want[i] - b.vel[i]) * (dt * if ant { 6.0 } else { 2.5 }).min(1.0);
+            b.vel[i] += (want[i] - b.vel[i]) * (dt * if ant || urge.is_some() { 6.0 } else { 2.5 }).min(1.0);
         }
         for i in 0..if flies { 3 } else { 2 } {
             let mut p = b.pos;
@@ -1141,7 +1202,7 @@ impl Scene {
     /// The castle an insect has chosen as its bedroom, and its gate.
     fn lodging(&self, b: &Bug) -> Option<(usize, Vec2)> {
         let own = (b.lifespan * 5.3).fract();
-        if b.kind == BugKind::Ant || own > 0.75 {
+        if !matches!(b.kind, BugKind::Beetle | BugKind::Firefly) || own > 0.75 {
             return None; // some like to sleep rough
         }
         let dry = |t: &Trinket| t.item == Item::Castle && self.land.base(t.at) > (self.pond_top - CZ) / RZ;
@@ -1285,6 +1346,32 @@ impl Scene {
                 self.add(Mote { look: Look::Heart, v, size: 0.010, grow: 0.005, life: 1.8, color: tint(0xef6a5b, 0.95), ..mote(Way::Drift, at) });
             } else if up && mood < 0.28 {
                 self.add(Mote { look: Look::Cloud, v: v * 0.2, size: 0.019, grow: 0.003, life: 3.0, color: tint(0x93a2ac, 0.95), ..mote(Way::Drift, at) });
+            }
+        }
+        for c in sim.catches.drain(..) {
+            self.caught.push((c.id, c.by));
+            if self.caught.len() > 24 {
+                self.caught.remove(0);
+            }
+            if c.at == [0.0; 3] {
+                continue;
+            }
+            let at = to_globe(c.at);
+            if c.by == BugKind::Perch {
+                (0..4).for_each(|_| self.bubble(at));
+                // The others drift apart from the spot.
+                for k in &mut sim.krill {
+                    let d = to_globe(k.pos) - at;
+                    if d.length() < 0.40 {
+                        let d = d.normalize_or_zero() * 26.0;
+                        (k.vel[0], k.vel[1]) = (k.vel[0] + d.x, k.vel[1] + d.z);
+                    }
+                }
+            } else {
+                for i in 0..6 {
+                    let a = i as f32 * 1.05;
+                    self.add(Mote { look: Look::Puff, v: vec3(a.cos() * 0.05, 0.03, a.sin() * 0.05), size: 0.014, grow: 0.02, life: 0.9, color: tint(0xc9b49a, 0.55), ..mote(Way::Drift, at) });
+                }
             }
         }
         for p in sim.deaths.drain(..) {
@@ -1505,6 +1592,11 @@ impl Scene {
                     let d = if pane { d } else { d - self.land.slope(vec2(p.x, p.z)) * d.dot(self.land.slope(vec2(p.x, p.z))) };
                     f.ants.push(Creature { look, pos: [p.x, p.y, p.z, ant_size(b) * coat.size], dir: [d.x, d.y, d.z, b.phase], tint: [1.0 - smooth(0.2, 0.75, b.health as f32), 4.0 + 0.45 * hue(&b.genes), b.errand.load as u8 as f32, lids] });
                 }
+            } else if b.kind == BugKind::Spider {
+                let p = p + Vec3::Y * 0.075 * (b.errand.leap * PI).sin();
+                f.spiders.push(Creature { look, pos: [p.x, p.y - 0.002, p.z, spider_size(b) * coat.size], dir: [d.x, 0.0, d.z, b.phase], tint: [0.0, 6.0 + 0.45 * hue(&b.genes), self.dance(b), lids] });
+            } else if b.kind == BugKind::Perch {
+                f.perch.push(Creature { look, pos: [p.x, p.y, p.z, perch_size(b) * coat.size], dir: [d.x, d.y, d.z, b.phase], tint: [1.0 - smooth(0.2, 0.75, b.health as f32), 8.0 + 0.45 * hue(&b.genes), 0.0, lids] });
             } else if b.kind == BugKind::Beetle {
                 f.beetles.push(Creature { look, pos: [p.x, p.y - 0.002, p.z, 0.062 * grown], dir: [d.x, 0.0, d.z, b.phase], tint: [0.0, 1.0, hue(&b.genes), lids] });
             } else {
@@ -1635,8 +1727,22 @@ impl Scene {
                 gaze(at, if pane { ahead } else { flat(0.5) }, buried, pane)
             }
             BugKind::Beetle => gaze(keep(p + flat(0.0) * 0.026 + Vec3::Y * 0.016, 0.026, 9.0), inward(p, flat(0.6)), 0.0, false),
+            BugKind::Spider => gaze(keep(p + flat(0.0) * spider_size(b) * 0.42 + Vec3::Y * (0.020 + 0.075 * (b.errand.leap * PI).sin()), 0.020, 9.0), inward(p, flat(0.6)), 0.0, false),
+            BugKind::Perch => {
+                let at = keep(p + ahead * perch_size(b) * 0.46, 0.022, Self::level_y(sim) - 0.016);
+                gaze(at, inward(at, ahead), 0.0, false)
+            }
             BugKind::Firefly => gaze(keep(p + flat(0.0) * 0.022 + Vec3::Y * 0.006, 0.026, 9.0), inward(p, flat(0.6)), 0.0, false),
         }
+    }
+
+    /// How far up a male spider holds his fan, 0 to 1. He dances now and then
+    /// when he is awake and has nobody to chase.
+    pub fn dance(&self, b: &Bug) -> f32 {
+        let own = b.lifespan as f32;
+        let mood = smooth(0.52, 0.66, noise(own * 2.0, self.time * 0.11));
+        let still = 1.0 - smooth(3.0, 7.0, b.vel[0].hypot(b.vel[1]));
+        if b.chase.quarry != 0.0 || b.sleep > 0.05 { 0.0 } else { mood * still }
     }
 
     /// How closed the eyes are: sleep, plus 2 during a blink.
@@ -1739,6 +1845,36 @@ fn at_glass(p: Vec3) -> bool {
 }
 fn ant_size(b: &Bug) -> f32 {
     0.040 + 0.012 * smooth(0.02, 0.14, b.mass as f32)
+}
+fn spider_size(b: &Bug) -> f32 {
+    0.052 + 0.026 * smooth(0.05, 0.30, (b.mass / b.kind.scale()) as f32)
+}
+fn perch_size(b: &Bug) -> f32 {
+    0.110 + 0.100 * smooth(0.06, 0.32, (b.mass / b.kind.scale()) as f32)
+}
+/// A hunter and its quarry, where each is, and the seconds until the pounce.
+struct Hunt {
+    hunter: f64,
+    prey: f64,
+    from: [f32; 3],
+    to: [f32; 3],
+    left: f32,
+}
+impl Hunt {
+    fn apart(&self) -> f32 {
+        (0..3).map(|i| (self.to[i] - self.from[i]).powi(2)).sum::<f32>().sqrt()
+    }
+    /// The hunter keeps a steady pace, then closes in just as time runs out.
+    fn approach(&self, at: [f32; 3], pace: f32) -> [f32; 3] {
+        let far = self.apart().max(0.5);
+        let speed = if self.left < 0.7 { (far / self.left.max(0.10)).min(pace * 5.0) } else { ((far - 12.0).max(0.0) * 1.2).min(pace) };
+        [0, 1, 2].map(|i| (self.to[i] - at[i]) / far * speed)
+    }
+    /// Its quarry moves off once it notices.
+    fn flight(&self, at: [f32; 3], pace: f32) -> Option<[f32; 3]> {
+        let far = self.apart().max(0.5);
+        (far < 42.0 && self.left < 2.4).then(|| [0, 1, 2].map(|i| (at[i] - self.from[i]) / far * pace * if i == 2 { 0.4 } else { 1.0 }))
+    }
 }
 fn krill_size(k: &Krill) -> f32 {
     // Thrifty strains stay slighter.
@@ -2006,6 +2142,41 @@ mod tests {
     }
 
     #[test]
+    fn hunters_reach_their_quarry() {
+        let (mut caught, mut lost, mut leaps) = ([0; 2], 0, 0);
+        for seed in 0..4 {
+            let mut sim = Sim::new(seed);
+            let mut sc = Scene::new(seed);
+            for _ in 0..9000 {
+                let was: Vec<f64> = sim.bugs.iter().filter(|b| b.chase.quarry != 0.0).map(|b| b.lifespan).collect();
+                let far: Vec<f64> = sim.bugs.iter().filter(|b| b.chase.far).map(|b| b.lifespan).collect();
+                sim.advance(1.0 / 60.0 / crate::ui::DAY_SECONDS);
+                for id in was {
+                    lost += (far.contains(&id) && sim.bugs.iter().any(|b| b.lifespan == id && b.chase.quarry == 0.0)) as usize;
+                }
+                for c in &sim.catches {
+                    caught[(c.by == BugKind::Perch) as usize] += 1;
+                    let at = sim.bugs.iter().filter(|b| b.kind == c.by).map(|b| to_globe(b.pos).distance(to_globe(c.at))).fold(9.0, f32::min);
+                    assert!(at < 0.25, "{:?} {at}", c.by);
+                }
+                sc.animate(&mut sim, 1.0 / 60.0, 1.0);
+                let level = Scene::level(&sim);
+                for b in sim.bugs.iter().filter(|b| b.kind.hunts()) {
+                    leaps += (b.errand.leap > 0.0) as usize;
+                    let ground = sc.land.h(b.pos[0], b.pos[1]);
+                    if b.kind == BugKind::Perch {
+                        assert!(b.pos[2] < level && b.pos[2] > ground, "{:?} {level} {ground}", b.pos);
+                    } else {
+                        assert!(ground > level - 2.5, "{ground} {level}");
+                    }
+                }
+            }
+        }
+        println!("REACH caught {caught:?}, out of reach {lost}, frames in the air {leaps}");
+        assert!(caught.iter().all(|c| *c >= 4) && leaps > 100 && lost < 3 * (caught[0] + caught[1]));
+    }
+
+    #[test]
     fn krill_travel_about_the_pond() {
         for seed in 0..4 {
             let mut sim = Sim::new(seed);
@@ -2025,7 +2196,8 @@ mod tests {
             // Over twenty seconds: lengths swum, and how far from where they began.
             let mean = |v: &[f32]| v.iter().sum::<f32>() / v.len() as f32;
             println!("{seed}: swam {:.0}, reached {:.0}, least {:.0}", mean(&far), mean(&reach), reach.iter().cloned().fold(999.0, f32::min));
-            assert!(mean(&far) > 320.0 && mean(&reach) > 55.0);
+            // They should get about, but calmly.
+            assert!((180.0..330.0).contains(&mean(&far)) && mean(&reach) > 45.0);
         }
     }
 

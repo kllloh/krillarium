@@ -32,7 +32,7 @@ pub struct Page {
 /// Pearls for a new page, a rare form and a whole chapter.
 pub const PRIZES: [f64; 3] = [5.0, 25.0, 30.0];
 
-pub const CHAPTERS: [(&str, std::ops::Range<usize>); 5] = [("Animals", 0..8), ("Canopy", 8..12), ("Middle", 12..18), ("Ground", 18..29), ("Pond", 29..34)];
+pub const CHAPTERS: [(&str, std::ops::Range<usize>); 6] = [("Animals", 0..8), ("Canopy", 8..12), ("Middle", 12..18), ("Ground", 18..29), ("Pond", 29..34), ("Hunters", 34..36)];
 
 const fn beast(kind: Kind, name: &'static str, latin: &'static str, home: &'static str, note: &'static str, clue: &'static str) -> Page {
     Page { who: Who::Animal(kind), name, latin, home, note, clue }
@@ -47,7 +47,7 @@ const fn cap(n: usize, home: &'static str, note: &'static str, clue: &'static st
 }
 
 #[rustfmt::skip]
-pub const PAGES: [Page; 34] = [
+pub const PAGES: [Page; 36] = [
     beast(Kind::Krill, "Krill", "Nyctiphanes australis", "Cool seas around Tasmania and the south-east.", "Seabirds, penguins and fish all feast on its swarms. In the wild it lives in the sea, not in ponds.", "It darts about among the pondweed, all legs and feelers."),
     beast(Kind::Beetle, "Green Christmas beetle", "Anoplognathus viridiaeneus", "Gum forests of the east coast.", "Also called the king beetle. Adults chew gum leaves in the weeks around Christmas.", "A shiny green back among the ferns."),
     beast(Kind::Beetle, "Copper Christmas beetle", "Anoplognathus porosus", "Woodland and gardens of the south-east.", "Its grubs spend their lives in the soil, eating roots, and the adults fly to lights on warm nights.", "Something on the bank gleams like an old penny."),
@@ -82,6 +82,8 @@ pub const PAGES: [Page; 34] = [
     plant(Form::Ribbon, "Rivers and lakes of the east and south.", "Its flowers reach the surface on long stalks that coil back down like springs.", "Long green ribbons, waving under water."),
     plant(Form::Milfoil, "Still water, mostly inland.", "Strong light turns its stems red. Small animals hide among its feathers.", "An underwater plant made of feathers."),
     plant(Form::Stem, "Rivers and lakes of the south and east.", "Many pondweeds float their upper leaves. This one keeps all of them under water.", "Leafy stems, right down in the pond."),
+    beast(Kind::Spider, "Peacock spider", "Maratus volans", "Heath and dry forest in the south and east.", "The male lifts a bright fan and waves his legs to win a mate. The real one is no bigger than a grain of rice.", "Eight legs, and big eyes that watch the ants."),
+    beast(Kind::Perch, "Southern pygmy perch", "Nannoperca australis", "Weedy creeks and swamps of the south-east.", "It snaps up small water creatures, and is seldom longer than a finger. Males turn red in the breeding season.", "The krill keep well away from its mouth."),
 ];
 
 /// Which page an animal belongs on.
@@ -90,6 +92,8 @@ fn beast_page(kind: Kind, coat: &Coat) -> usize {
         (Kind::Krill, _) => 0,
         (Kind::Firefly, _) => 6,
         (Kind::Ant, _) => 7,
+        (Kind::Spider, _) => 34,
+        (Kind::Perch, _) => 35,
         (_, "copper") => 2,
         (_, "cobalt" | "gold") => 3,
         (_, "plum") => 4,
@@ -98,7 +102,15 @@ fn beast_page(kind: Kind, coat: &Coat) -> usize {
     }
 }
 /// Each animal has one form that is seldom seen.
-pub const RARE: [&str; 8] = ["a spotted blue krill", "a striped green one", "a banded copper one", "a striped gold one", "a two-tone one", "a giant ladybird", "a striped slate one", "a honey-coloured soldier"];
+const RARE: [&str; 10] = ["a spotted blue krill", "a striped green one", "a banded copper one", "a striped gold one", "a two-tone one", "a giant ladybird", "a striped slate one", "a honey-coloured soldier", "a striped black dancer", "a banded gold one with red fins"];
+/// What the rare form on a page is, if it has one.
+pub fn rare_form(page: usize) -> Option<&'static str> {
+    match page {
+        0..=7 => Some(RARE[page]),
+        34 | 35 => Some(RARE[page - 26]),
+        _ => None,
+    }
+}
 fn rare(page: usize, c: &Coat) -> bool {
     match page {
         0 => c.name == "blue" && c.marks == Marks::Spotted,
@@ -107,6 +119,8 @@ fn rare(page: usize, c: &Coat) -> bool {
         3 => c.name == "gold" && c.marks == Marks::Striped,
         4 => c.marks == Marks::TwoTone,
         5 => c.size > 1.10,
+        34 => c.name == "black" && c.marks == Marks::Striped && c.build == 1,
+        35 => c.name == "gold" && c.marks == Marks::Banded && c.build == 1,
         _ => c.name == "honey" && c.build == 1,
     }
 }
@@ -156,7 +170,9 @@ pub fn looks(page: usize, with_rare: bool) -> Vec<Coat> {
     let mut out: Vec<Coat> = vec![];
     let coats = || (0..2000).filter_map(|i| coats::coat(kind, 50.0 + i as f64 * 0.137)).filter(|c| beast_page(kind, c) == page);
     for c in coats().take(120) {
-        if out.len() < 6 && !rare(page, &c) && out.iter().all(|o| (o.name, o.marks) != (c.name, c.marks)) {
+        // Of the spiders, only males have the fan that everyone comes to see.
+        let best = kind != Kind::Spider || c.build == 1;
+        if best && out.len() < 6 && !rare(page, &c) && out.iter().all(|o| (o.name, o.marks) != (c.name, c.marks)) {
             out.push(c);
         }
     }
@@ -184,7 +200,7 @@ impl Found {
     }
     pub fn read(pages: &str, rare: &str) -> Option<Found> {
         let f = Found { pages: pages.parse().ok()?, rare: rare.parse().ok()? };
-        (f.pages < 1 << PAGES.len() && f.rare < 1 << RARE.len()).then_some(f)
+        (f.pages < 1 << PAGES.len() && f.rare < 1 << PAGES.len()).then_some(f)
     }
     /// Note a sighting. Gives the pearls it earns and what to say, if it is new.
     pub fn sight(&mut self, page: usize, rare: bool) -> Option<(f64, String)> {
@@ -203,7 +219,8 @@ impl Found {
         if rare && !self.has_rare(page) {
             self.rare |= 1 << page;
             pearls += PRIZES[1];
-            words = if words.is_empty() { format!("A rare find: {}!", RARE[page]) } else { format!("{words} And a rare one: {}!", RARE[page]) };
+            let form = rare_form(page)?;
+            words = if words.is_empty() { format!("A rare find: {form}!") } else { format!("{words} And a rare one: {form}!") };
         }
         (pearls > 0.0).then(|| (pearls, format!("{words} {pearls:.0} pearls.")))
     }
@@ -243,11 +260,11 @@ mod tests {
         }
         let missing: Vec<_> = (0..PAGES.len()).filter(|p| !seen.contains(p)).map(|p| PAGES[p].name).collect();
         assert!(missing.is_empty(), "{missing:?}");
-        for kind in [Kind::Krill, Kind::Beetle, Kind::Firefly, Kind::Ant] {
+        for kind in [Kind::Krill, Kind::Beetle, Kind::Firefly, Kind::Ant, Kind::Spider, Kind::Perch] {
             let all: Vec<Coat> = (0..20000).filter_map(|i| coats::coat(kind, 40.0 + i as f64 * 0.0137)).collect();
-            for page in (0..8).filter(|p| PAGES[*p].who == Who::Animal(kind)) {
+            for page in (0..PAGES.len()).filter(|p| PAGES[*p].who == Who::Animal(kind)) {
                 let n = all.iter().filter(|c| beast_page(kind, c) == page && rare(page, c)).count() as f32 / all.len() as f32;
-                println!("{}: {:.1}% of {kind:?}", RARE[page], n * 100.0);
+                println!("{}: {:.1}% of {kind:?}", rare_form(page).unwrap(), n * 100.0);
                 assert!((0.01..0.06).contains(&n));
                 assert!(looks(page, true).len() > looks(page, false).len() && !looks(page, false).is_empty());
             }

@@ -194,6 +194,8 @@ pub struct Frame {
     pub beetles: Vec<Creature>,
     pub fireflies: Vec<Creature>,
     pub ants: Vec<Creature>,
+    pub spiders: Vec<Creature>,
+    pub perch: Vec<Creature>,
     /// Particles: in the room behind, under water, in the air, and in front.
     pub sparks: [Vec<Spark>; 4],
 }
@@ -247,7 +249,7 @@ pub struct Gfx {
     tunnels: [TextureId; 2],
     dug: (u32, f32),
     square: Model,
-    creatures: [(Model, BufferId); 4],
+    creatures: [(Model, BufferId); 6],
     sparks: [BufferId; 4],
     shapes: BufferId,
     fittings: Model,
@@ -354,7 +356,7 @@ impl Gfx {
             ib: ctx.new_buffer(BufferType::IndexBuffer, BufferUsage::Immutable, BufferSource::slice(&models::SQUARE_INDEX)),
             n: 6,
         };
-        let creatures = [models::krill(), models::beetle(), models::firefly(), models::ant()]
+        let creatures = [models::krill(), models::beetle(), models::firefly(), models::ant(), models::spider(), models::perch()]
             .map(|m| (upload(ctx, &m), ctx.new_buffer(BufferType::VertexBuffer, BufferUsage::Stream, BufferSource::empty::<Creature>(MAX_CREATURES))));
         let sparks = [0; 4].map(|_| ctx.new_buffer(BufferType::VertexBuffer, BufferUsage::Stream, BufferSource::empty::<Spark>(MAX_SPARKS)));
         let shapes = ctx.new_buffer(BufferType::VertexBuffer, BufferUsage::Stream, BufferSource::empty::<Shape>(MAX_SHAPES));
@@ -535,7 +537,7 @@ impl Gfx {
             flies,
         };
         let shadow = [self.shadow_map];
-        let herds = [&f.krill, &f.beetles, &f.fireflies, &f.ants];
+        let herds = [&f.krill, &f.beetles, &f.fireflies, &f.ants, &f.spiders, &f.perch];
         for ((_, b), items) in self.creatures.iter().zip(herds) {
             if !items.is_empty() {
                 ctx.buffer_update(*b, BufferSource::slice(&items[..items.len().min(MAX_CREATURES)]));
@@ -656,7 +658,7 @@ impl Gfx {
     /// Draw one plant or animal by itself, slowly turning, in even light.
     pub fn portrait(&mut self, ctx: &mut dyn RenderingBackend, (w, h): (f32, f32), k: f32, p: &Portrait) {
         let kind = match PAGES[p.page].who {
-            Who::Animal(kind) => Some([Kind::Krill, Kind::Beetle, Kind::Firefly, Kind::Ant].iter().position(|o| *o == kind).unwrap()),
+            Who::Animal(kind) => Some([Kind::Krill, Kind::Beetle, Kind::Firefly, Kind::Ant, Kind::Spider, Kind::Perch].iter().position(|o| *o == kind).unwrap()),
             _ => None,
         };
         if kind.is_none() && self.sitter.as_ref().is_none_or(|s| s.0 != p.page) {
@@ -679,6 +681,8 @@ impl Gfx {
             (None, Some((_, _, tall, reach))) => (tall * 0.5, tall * 0.5 * c + reach * s * 0.85, *reach),
             (Some(1), _) => (0.16, 0.42, 0.74),
             (Some(0), _) => (0.0, 0.46, 0.76),
+            (Some(4), _) => (0.26, 0.56, 0.74),
+            (Some(5), _) => (0.02, 0.36, 0.66),
             _ => (0.10, 0.44, 0.74),
         };
         let half = tall.max(wide / aspect) * 1.08;
@@ -718,7 +722,7 @@ impl Gfx {
             let one = Creature {
                 pos: [0.0, 0.0, 0.0, coat.size],
                 dir: [1.0, 0.0, 0.0, p.time * 0.5],
-                tint: [0.0, [0.0, 1.0, 2.5, 4.0][n], if n == 2 { 0.7 } else { 0.0 }, 0.0],
+                tint: [0.0, [0.0, 1.0, 2.5, 4.0, 6.0, 8.0][n], [0.0, 0.0, 0.7, 0.0, 1.0, 0.0][n], 0.0],
                 look: coat.packed(),
             };
             ctx.buffer_update(*b, BufferSource::slice(&[one]));

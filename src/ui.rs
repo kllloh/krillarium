@@ -162,7 +162,7 @@ pub struct App {
     /// A treat in hand, to give or to drop.
     pub treat: Option<Treat>,
     /// Each kind's average traits when last reported on.
-    told: Option<[Genes; 7]>,
+    told: Option<[Genes; 9]>,
     placing: Option<Placing>,
     /// The tool in hand, while building.
     pub tool: Option<Tool>,
@@ -375,12 +375,12 @@ impl App {
     fn report(&mut self) {
         let many = |s: &Sim, k: Kind| match k {
             Kind::Krill => s.krill.len(),
-            Kind::Beetle | Kind::Firefly | Kind::Ant => s.bugs.iter().filter(|b| b.kind.kind() == k).count(),
+            Kind::Beetle | Kind::Firefly | Kind::Ant | Kind::Spider | Kind::Perch => s.bugs.iter().filter(|b| b.kind.kind() == k).count(),
             _ => 99,
         };
         let sim = &self.sim;
         let Some(told) = &mut self.told else {
-            let mut now = [Genes::default(); 7];
+            let mut now = [Genes::default(); 9];
             for k in Kind::ALL {
                 now[k as usize] = sim.strain(k).unwrap_or_default();
             }
@@ -751,10 +751,21 @@ impl App {
             r.aged = stats::aged(&self.sim, who);
             return;
         }
-        let end = if r.aged { "died of old age, and will feed the next ones." } else { "did not survive." };
-        let what = format!("{} {end}", stats::name(r.id));
+        let (id, aged) = (r.id, r.aged);
+        let what = self.farewell(id, aged);
         self.leave_ride();
         self.say(what);
+    }
+
+    /// What became of an animal that has gone.
+    fn farewell(&self, id: f64, aged: bool) -> String {
+        let end = match self.scene.caught.iter().find(|c| c.0 == id) {
+            Some((_, crate::sim::BugKind::Perch)) => "was eaten by a pygmy perch.",
+            Some(_) => "was caught by a peacock spider.",
+            None if aged => "died of old age, and will feed the next ones.",
+            None => "did not survive.",
+        };
+        format!("{} {end}", stats::name(id))
     }
 
     /// Everything on screen while seeing through an animal's eyes.
@@ -880,21 +891,21 @@ impl App {
         let s = &self.sim;
         let [spring, summer, autumn, winter] = s.seasons().map(|v| v as f32);
         let night = self.scene.darkness();
-        let insects = (s.bugs.iter().filter(|b| b.kind.kind() != Kind::Ant).count() as f32 / 12.0).min(1.0);
+        let insects = (s.bugs.iter().filter(|b| matches!(b.kind.kind(), Kind::Beetle | Kind::Firefly)).count() as f32 / 12.0).min(1.0);
         let pond = (s.pond as f32 / 80.0).min(1.2);
         let hush = if s.krill.is_empty() { 0.5 } else { 1.0 };
-        let chord = |w: f32| w * 0.42 * hush;
+        let chord = |w: f32| w * 0.62 * hush;
         [
             chord(spring),
             chord(summer),
             chord(autumn),
             chord(winter),
             0.30 * pond,
-            0.50 * s.ctl.pump as f32,
-            0.45 * s.ctl.mist as f32,
-            0.30 * night * insects,
-            0.45 * (1.0 - night) * (spring + 0.4 * summer),
-            0.5 * winter + 0.15 * autumn,
+            0.32 * s.ctl.pump as f32,
+            0.26 * s.ctl.mist as f32,
+            0.26 * night * insects,
+            0.36 * (1.0 - night) * (spring + 0.4 * summer),
+            0.32 * winter + 0.12 * autumn,
         ]
     }
 
@@ -1119,7 +1130,8 @@ impl App {
         if found.is_none() {
             let what = match w.who {
                 Subject::Krill(id) | Subject::Bug(id) => {
-                    format!("{} {}", stats::name(id), if w.aged { "died of old age, and will feed the next ones." } else { "did not survive." })
+                    let aged = w.aged;
+                    self.farewell(id, aged)
                 }
                 _ => "It has died back.".into(),
             };
@@ -1524,6 +1536,40 @@ impl App {
                 cv.line((x - 5.0, y), (x + 4.0, y), 0.4, INK);
                 cv.dot(x + 6.5, y, 2.5, if fly { CORAL } else { INK });
             }
+            28 => {
+                // A spider from above, head to the right.
+                let c = rgb(0x9c7f5e);
+                for i in 0..4 {
+                    let (lx, sweep) = (x + 3.5 - i as f32 * 2.0, [4.5, 1.5, -2.0, -4.5][i]);
+                    for s in [-1.0, 1.0] {
+                        cv.line((lx, y), (lx + sweep * 0.5, y + s * 5.0), 0.7, INK);
+                        cv.line((lx + sweep * 0.5, y + s * 5.0), (lx + sweep, y + s * 8.0), 0.55, INK);
+                    }
+                }
+                cv.line((x - 5.5, y), (x - 3.5, y), 3.4, rgb(0x2f7fd0));
+                cv.line((x - 5.5, y), (x - 4.0, y), 1.1, CORAL);
+                cv.line((x + 1.5, y), (x + 3.5, y), 3.0, c);
+                for s in [-1.0, 1.0] {
+                    cv.dot(x + 6.0, y + s * 1.5, 1.2, INK);
+                }
+            }
+            29 => {
+                // A perch, head to the right.
+                let c = rgb(0xb0893f);
+                cv.line((x - 6.0, y), (x - 9.5, y - 3.8), 1.0, c);
+                cv.line((x - 6.0, y), (x - 9.5, y + 3.8), 1.0, c);
+                cv.line((x - 9.0, y - 3.0), (x - 9.0, y + 3.0), 0.9, c);
+                cv.line((x - 1.0, y - 4.6), (x + 3.0, y - 4.6), 1.1, c);
+                for i in 0..6 {
+                    let t = i as f32 / 5.0;
+                    let r = 1.3 + 3.2 * (t * 2.7 + 0.15).sin().max(0.0);
+                    cv.dot(x - 6.0 + t * 13.0, y, r, c);
+                }
+                for i in 0..3 {
+                    cv.line((x - 3.0 + i as f32 * 2.6, y - 2.4), (x - 3.0 + i as f32 * 2.6, y + 1.6), 0.5, rgb(0x7a5c28));
+                }
+                cv.dot(x + 6.0, y - 0.9, 0.95, INK);
+            }
             13 => {
                 // An ant, head to the right.
                 let c = rgb(0x94502f);
@@ -1623,7 +1669,7 @@ impl App {
         let w = (SHOP_W - 30.0) / 2.0;
         let spot = |i: usize, top: f32| (x + 12.0 + (i % 2) as f32 * (w + 6.0), top + (i / 2) as f32 * 45.0);
         match self.tab {
-            Tab::Animals => return self.living_page(cv, x, y, w),
+            Tab::Animals => return self.living_page(cv, x, y),
             Tab::Supplies => (),
             Tab::Decor => {
                 let w = (SHOP_W - 24.0 - 12.0) / 4.0;
@@ -1676,22 +1722,22 @@ impl App {
     }
 
     /// Animals for sale, and how far every kind has come from the wild.
-    fn living_page(&mut self, cv: &mut Canvas, x: f32, y: f32, w: f32) {
+    fn living_page(&mut self, cv: &mut Canvas, x: f32, y: f32) {
         cv.text("Wild animals", x + 14.0, y + 31.0, 8.6, SOFT, Align::Left);
+        let w = (SHOP_W - 24.0 - 5.0 * 3.0) / 6.0;
         for (i, (_, _, name, price, blurb)) in STOCK.into_iter().enumerate() {
-            let (tx, ty) = (x + 12.0 + (i % 2) as f32 * (w + 6.0), y + 42.0 + (i / 2) as f32 * 45.0);
-            if self.tile(cv, 10 + i, tx, ty, w, name, price, blurb, false) {
+            if self.stall(cv, stock_icon(i), x + 12.0 + i as f32 * (w + 3.0), y + 43.0, w, name, price, blurb) {
                 self.restock(i);
             }
         }
         cv.text("Swapped for dead matter of the same weight", x + SHOP_W - 14.0, y + 31.5, 7.4, SOFT, Align::Right);
 
-        let top = y + 137.0;
+        let top = y + 107.0;
         cv.text("How each kind has evolved", x + 14.0, top, 8.6, SOFT, Align::Left);
         let cols = [x + 14.0, x + 102.0, x + 154.0, x + 214.0, x + SHOP_W - 14.0];
         for (i, k) in Kind::ALL.into_iter().enumerate() {
             let ty = top + 14.0 + i as f32 * 15.0;
-            let c = [CORAL, SKY, SAND, ROSE, SOFT, MOSS, LEAF][i];
+            let c = KIND_COLOURS[i];
             if self.over(x, ty - 3.5, SHOP_W, 15.0) {
                 self.hint = Some(k.explain());
             }
@@ -1709,7 +1755,7 @@ impl App {
             cv.text(&if g.age < 0.5 { "Wild".into() } else { format!("Gen {:.0}", g.age) }, cols[4], ty, 8.2, TEXT, Align::Right);
         }
         for (i, l) in wrap("Young differ a little from their parents, and those that suit the tank have more young. Change it slowly and life will follow.", 66).iter().enumerate() {
-            cv.text(l, x + 14.0, top + 121.0 + i as f32 * 10.0, 7.6, SOFT, Align::Left);
+            cv.text(l, x + 14.0, top + 153.0 + i as f32 * 10.0, 7.6, SOFT, Align::Left);
         }
     }
 
@@ -1935,7 +1981,7 @@ impl App {
         self.eggs(cv, x, y, w, 18.5);
         y += 41.0;
         for (i, (name, value, (v, good), fine)) in self.readings().into_iter().enumerate() {
-            self.gauge(cv, y + i as f32 * 10.6, name, value, v, good, fine);
+            self.gauge(cv, y + i as f32 * 9.5, name, value, v, good, fine);
         }
         y += 85.5 + spare * 0.1;
         self.graph(cv, x, y, w, 27.0 + spare * 0.6);
@@ -1992,18 +2038,27 @@ impl App {
     }
 
     fn eggs(&mut self, cv: &mut Canvas, x: f32, y: f32, w: f32, step: f32) {
-        let half = (w - 4.0) / 2.0;
+        let each = (w - 6.0) / 3.0;
         for (i, (kind, name, hint)) in [
-            (Kind::Krill, "Krill eggs", "Wake up to 8 krill eggs resting in the sand. Krill lay more as they breed."),
-            (Kind::Beetle, "Beetle eggs", "Wake up to 4 beetle eggs resting in the leaf litter."),
-            (Kind::Firefly, "Firefly eggs", "Wake up to 4 firefly eggs resting in the moss."),
-            (Kind::Ant, "Ant eggs", "Wake up to 4 ant eggs resting in the nest."),
+            (Kind::Krill, "Krill", "Wake up to 8 krill eggs resting in the sand. Krill lay more as they breed."),
+            (Kind::Beetle, "Beetle", "Wake up to 4 beetle eggs resting in the leaf litter."),
+            (Kind::Firefly, "Firefly", "Wake up to 4 firefly eggs resting in the moss."),
+            (Kind::Ant, "Ant", "Wake up to 4 ant eggs resting in the nest."),
+            (Kind::Spider, "Spider", "Wake resting spider eggs. Spiders hunt beetles and ants."),
+            (Kind::Perch, "Perch", "Wake resting perch eggs. Perch are small fish that hunt krill."),
         ]
         .into_iter()
         .enumerate()
         {
-            let (bx, by) = (x + (i % 2) as f32 * (half + 4.0), y + (i / 2) as f32 * step);
-            if self.button(cv, bx, by, half, &format!("{name} {}", self.sim.eggs(kind)), false, Some(hint)) {
+            let (bx, by) = (x + (i % 3) as f32 * (each + 3.0), y + (i / 3) as f32 * step);
+            let hit = self.button(cv, bx, by, each, "", false, Some(hint));
+            // A small egg, then whose it is and how many there are.
+            let mid = by + self.button_height() / 2.0;
+            cv.dot(bx + 5.6, mid + 0.5, 2.4, rgb(0xd9b98a));
+            cv.dot(bx + 5.6, mid - 0.7, 1.9, rgb(0xd9b98a));
+            let label = format!("{name} {}", self.sim.eggs(kind));
+            cv.text(&label, bx + 10.0, mid - 2.7, ((each - 12.0) / (label.len() as f32 * 0.52)).min(8.2), TEXT, Align::Left);
+            if hit {
                 self.hatch(kind);
             }
         }
@@ -2015,6 +2070,7 @@ impl App {
     fn readings(&self) -> Vec<(&'static str, String, (f64, (f64, f64)), bool)> {
         let s = &self.sim;
         let moist = s.moisture();
+        let hunters = s.bugs.iter().filter(|b| b.kind.hunts()).count();
         let pct = |v: f64| format!("{:.0}%", v * 100.0);
         // The good range is what the krill now living here like.
         let mid = (s.comfort() - 5.0) / 35.0;
@@ -2026,7 +2082,8 @@ impl App {
             ("Algae", format!("{:.1}", s.algae), s.algae / 50.0, (0.016, 0.6)),
             ("Plants", format!("{:.0}", s.plants()), s.plants() / 80.0, (0.15, 99.0)),
             ("Krill", format!("{}", s.krill.len()), s.krill.len() as f64 / 80.0, (0.06, 99.0)),
-            ("Bugs", format!("{}", s.bugs.len()), s.bugs.len() as f64 / 112.0, (0.0, 99.0)),
+            ("Insects", format!("{}", s.bugs.len() - hunters), (s.bugs.len() - hunters) as f64 / 112.0, (0.0, 99.0)),
+            ("Hunters", format!("{hunters}"), hunters as f64 / 9.0, (0.0, 99.0)),
         ]
         .into_iter()
         .map(|(name, value, v, good)| (name, value, (v, good), v >= good.0 - 0.005 && v <= good.1 + 0.005))
@@ -2079,6 +2136,12 @@ impl App {
     }
 }
 
+/// A colour for each kind, in the order of `Kind::ALL`.
+const KIND_COLOURS: [Colour; 9] = [CORAL, SKY, SAND, ROSE, INK, rgb(0xa08a3c), SOFT, MOSS, LEAF];
+/// The picture for each animal on sale.
+fn stock_icon(i: usize) -> usize {
+    [10, 11, 12, 13, 28, 29][i]
+}
 fn capital(s: &str) -> String {
     s[..1].to_uppercase() + &s[1..]
 }
@@ -2349,15 +2412,15 @@ mod tests {
         click(&mut app, &mut cv, 640.0 - PANEL_W - 30.0, 16.0);
         assert!(app.shop && app.tab == Tab::Animals);
         let (x, y) = ((468.0 - SHOP_W) / 2.0, 10.0);
-        for (dx, dy) in [(60.0, 60.0), (210.0, 60.0), (60.0, 105.0), (210.0, 105.0)] {
-            click(&mut app, &mut cv, x + dx, y + dy);
+        for i in 0..4 {
+            click(&mut app, &mut cv, x + 35.0 + i as f32 * 49.0, y + 60.0);
         }
         assert_eq!((app.sim.krill.len(), app.sim.bugs.len(), app.pearls), (5, 12, 1.0));
         assert!(app.sim.krill.iter().all(|k| k.placed) && app.sim.bugs.iter().all(|b| b.placed) && app.changed);
         for (a, b) in before.iter().zip(app.sim.totals()) {
             assert!((a - b).abs() < 1e-9);
         }
-        click(&mut app, &mut cv, x + 60.0, y + 60.0);
+        click(&mut app, &mut cv, x + 35.0, y + 60.0);
         assert_eq!(app.sim.krill.len(), 5, "no pearls left");
         // And back to the other page.
         click(&mut app, &mut cv, x + 70.0, y + 16.0);
@@ -2372,7 +2435,8 @@ mod tests {
         (0..60).for_each(|_| app.update(1.0 / 60.0));
         app.set_speed(0.0);
         // Every kind of egg has its own button.
-        for (kind, dx, dy) in [(Kind::Krill, 50.0, 177.0), (Kind::Beetle, 120.0, 177.0), (Kind::Firefly, 50.0, 195.0), (Kind::Ant, 120.0, 195.0)] {
+        app.sim.bug_eggs = [0.3, 0.3, 0.3, 0.4, 0.6];
+        for (kind, dx, dy) in [(Kind::Krill, 35.0, 177.0), (Kind::Beetle, 85.0, 177.0), (Kind::Firefly, 135.0, 177.0), (Kind::Ant, 35.0, 195.0), (Kind::Spider, 85.0, 195.0), (Kind::Perch, 135.0, 195.0)] {
             let (eggs, n) = (app.sim.eggs(kind), app.sim.krill.len() + app.sim.bugs.len());
             click(&mut app, &mut cv, 468.0 + dx, dy);
             assert!(eggs > app.sim.eggs(kind) && app.sim.krill.len() + app.sim.bugs.len() > n, "{kind:?} {eggs}");

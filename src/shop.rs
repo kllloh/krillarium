@@ -86,11 +86,13 @@ pub const GEAR: [(&str, f64, &str); 4] = [
 ];
 
 /// Animals for sale: kind, how many come, price and what they are like.
-pub const STOCK: [(Kind, usize, &str, f64, &str); 4] = [
+pub const STOCK: [(Kind, usize, &str, f64, &str); 6] = [
     (Kind::Krill, 5, "5 krill", 10.0, "Wild krill to restock the pond."),
     (Kind::Beetle, 3, "3 beetles", 8.0, "They tidy up fallen litter."),
     (Kind::Firefly, 3, "3 fireflies", 8.0, "They need ferns, and glow at night."),
     (Kind::Ant, 6, "6 ants", 8.0, "They compost litter in their nest."),
+    (Kind::Spider, 1, "1 spider", 14.0, "It hunts beetles and ants."),
+    (Kind::Perch, 1, "1 perch", 18.0, "A small fish that hunts krill."),
 ];
 
 /// One decoration standing in the globe.

@@ -220,6 +220,7 @@ pub fn card(sim: &Sim, scene: &Scene, s: Subject) -> Option<Card> {
             let b = sim.bugs.iter().find(|b| b.lifespan == id)?;
             let beetle = b.kind == BugKind::Beetle;
             let ant = b.kind == BugKind::Ant;
+            let fish = b.kind == BugKind::Perch;
             let kin = b.kind.kind();
             let body = Body {
                 health: b.health,
@@ -239,19 +240,25 @@ pub fn card(sim: &Sim, scene: &Scene, s: Subject) -> Option<Card> {
                 _ if cold > 0.05 => Some("Too cold. Raise the heater."),
                 _ if hot > 0.05 => Some("Too hot. Lower the heater."),
                 _ if wet > 0.05 => Some("The soil is flooding. Ease off the mist."),
+                _ if dry > 0.05 && fish => Some("Gasping. The pond needs more oxygen."),
                 _ if dry > 0.05 => Some("The soil is too dry. Add mist."),
-                _ if body.fed < 0.28 && b.age > 2.0 => Some(if beetle || ant { "Hungry. It needs fallen litter." } else { "Hungry. It needs more ferns." }),
+                _ if body.fed < 0.28 && b.age > 2.0 => Some(if fish { "Hungry. Too few krill to hunt." } else if b.kind.hunts() { "Hungry. Too few beetles and ants to hunt." } else if beetle || ant { "Hungry. It needs fallen litter." } else { "Hungry. It needs more ferns." }),
                 _ if b.health < 0.6 => Some("Poorly, but on the mend."),
                 _ => None,
             };
             let calm = match () {
+                _ if fish && body.asleep => "Asleep near the bottom until morning.",
                 _ if ant && body.asleep => "Asleep in the nest until morning.",
                 _ if scene.at_home(b) => if beetle { "Asleep in the castle until morning." } else { "Asleep in the castle until dusk." },
-                _ if body.asleep => if beetle { "Asleep by a fern until morning." } else { "Asleep on a fern until dusk." },
+                _ if body.asleep => if beetle || b.kind.hunts() { "Asleep by a fern until morning." } else { "Asleep on a fern until dusk." },
                 _ if b.sleep < -0.1 => "Startled awake!",
                 _ if b.sleep > 0.02 => "Yawning, and off to bed.",
                 _ if ant && sim.moisture() > 0.80 => "The nest is filling with water.",
                 _ if body.old() => "Slowing down after a long life.",
+                _ if b.chase.quarry != 0.0 => if fish { "Stalking a krill." } else { "Creeping up on its next meal." },
+                _ if b.kind == BugKind::Spider && scene.dance(b) > 0.4 && coats::coat(kin, id).is_some_and(|c| c.build == 1) => "Dancing, with his fan held high.",
+                _ if b.kind.hunts() && b.mass < 0.45 * b.kind.scale() => "Watching for something to hunt.",
+                _ if b.kind.hunts() => "Well fed, and leaving the others alone.",
                 _ if ant && b.errand.load && b.errand.below => "Taking a piece of leaf down to be composted.",
                 _ if ant && b.errand.load => "Carrying a piece of leaf home.",
                 _ if ant && b.errand.below => "Busy in the nest, turning litter into nutrients.",
@@ -260,7 +267,7 @@ pub fn card(sim: &Sim, scene: &Scene, s: Subject) -> Option<Card> {
                 _ if beetle => "Clearing up fallen litter.",
                 _ => "Sipping from the ferns.",
             };
-            let kind = ["Beetle", "Firefly", "Ant"][b.kind as usize];
+            let kind = ["Beetle", "Firefly", "Ant", "Spider", "Perch"][b.kind as usize];
             // What the whole nest gives back each day.
             let nest = ant.then(|| row("Compost", format!("+{:.2}", sim.ant_yield()), (sim.ant_yield() / 0.5).min(1.0), true));
             Card { title: name(id), kind, sub: looks(kin, id, &body.stage("young")), rows: species_of(kin, id).into_iter().chain(body.rows()).chain(nest).chain(heritage(kin, &b.genes)).collect(), line: trouble.unwrap_or(body.feeling().map_or(calm, |f| f.0)), happy: trouble.is_none() && body.feeling().is_none_or(|f| f.1) }

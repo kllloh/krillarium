@@ -15,11 +15,12 @@ Carbon, oxygen, nutrients and water are never created or destroyed. They only mo
 - Waste rots into nutrients, and rotting uses oxygen.
 - Warm water holds less oxygen and makes everything hungrier.
 - Beetles eat fallen litter. Fireflies sip from the ferns and glow after dark.
+- Peacock spiders hunt beetles and ants, and pygmy perch hunt krill. See [Hunters](#hunters).
 - Ants carry fallen litter to their nest and compost it into nutrients. Their tunnels loosen the soil, so land plants grow up to 15% faster. They dislike flooding and drought.
 
 ### Through their eyes
 
-Click an animal and press **See through its eyes**, or press **POV** to start with one that is awake. Swim under the mirror of the pond's surface, walk among the ferns as a beetle, fly at night as a firefly, or follow an ant through its tunnels. Drag to look around and scroll to widen or narrow the view. The eyes blink, and they droop when the animal sleeps.
+Click an animal and press **See through its eyes**, or press **POV** to start with one that is awake. Swim under the mirror of the pond's surface, walk among the ferns as a beetle, fly at night as a firefly, stalk krill as a perch, or follow an ant through its tunnels. Drag to look around and scroll to widen or narrow the view. The eyes blink, and they droop when the animal sleeps.
 
 ### Pearls and the shop
 
@@ -45,11 +46,11 @@ A healthy tank earns pearls: 8 a day while thriving, 4 while stable and 2 while 
 
 Choose a curio, then click a spot for it, on land or under water. It snaps to the nearest place with room. Click it again later to move it or remove it for a full refund. Krill swim round the solid ones. Decorations do not change the ecosystem; upgrades do.
 
-The **Animals** page restocks the globe: 5 krill for 10 pearls, or 3 beetles, 3 fireflies or 6 ants for 8. The same weight of dead matter goes out as they come in, so the totals still hold. If the pond falls silent, buying krill can start it again.
+The **Animals** page restocks the globe: 5 krill for 10 pearls, 3 beetles, 3 fireflies or 6 ants for 8, a spider for 14 or a perch for 18. The same weight of dead matter goes out as they come in, so the totals still hold. If the pond falls silent, buying krill can start it again.
 
 ### The field guide
 
-Press **Guide** (or `G`) for a book with a page for each of the 34 kinds of animal, plant and fungus. A page is only a shape and a clue until you find its owner: click it in the globe, or see through its eyes. Then it shows a live picture, where the species lives in Australia, and something about it.
+Press **Guide** (or `G`) for a book with a page for each of the 36 kinds of animal, plant and fungus. A page is only a shape and a clue until you find its owner: click it in the globe, or see through its eyes. Then it shows a live picture, where the species lives in Australia, and something about it.
 
 - A new page earns 5 pearls, and a full chapter earns 30.
 - Every animal has one rare form, such as a striped gold stag beetle. Finding it earns 25 pearls, and the guide tells you when one is in your globe.
@@ -71,7 +72,7 @@ Give one from an animal's card, or buy it on the **Supplies** page and click an 
 
 ### Eggs
 
-Krill, beetles, fireflies and ants all leave resting eggs as they breed. Each kind has its own button showing how many are waiting.
+All the animals leave resting eggs as they breed. Each kind has its own button showing how many are waiting.
 
 ### Evolution
 
@@ -110,6 +111,15 @@ Krill and beetles are up by day and sleep at night. Krill sink towards the botto
 
 A year lasts 48 days, 12 for each season, and it all happens outside the glass. Blossom, sunshine, falling leaves and snow pass through the room, snow settles on the lid, and the music changes. The globe is sealed, so nothing inside goes by the season.
 
+### Hunters
+
+A new globe has a pair of each. An older saved globe gets a few of their eggs, which hatch in their own time.
+
+- **Peacock spiders** wait, run and leap on beetles and ants. The males have a bright fan, and dance with it held high when they have nobody to chase.
+- **Southern pygmy perch** cruise the pond and stalk krill.
+
+A hungry hunter picks one animal, creeps up on it for a few seconds, and pounces. About half get away. It eats only when it is hungry, sleeps at night, and leaves the last few of any kind alone. Ants are safe in their nest. There are never more than 5 spiders or 4 perch, and their eggs wait until there is plenty to eat. Expect about a quarter fewer krill than in a globe without them. What they leave behind feeds the soil and the pond.
+
 ### Ants
 
 The ants live in a nest in the bank, dug right against the glass. Turn the globe round to the soil side to watch it; hatching or buying ants turns it for you. Anthills mark the ways in.
@@ -138,6 +148,7 @@ The pond has giant waterlily, ribbonweed, blunt pondweed, red water-milfoil and 
 | Beetles | Christmas beetles, golden stag beetle, rhinoceros beetle and transverse ladybird |
 | Fireflies | Blue Mountains firefly, *Atyphella lychnus* |
 | Ants | Sugar ant, *Camponotus consobrinus* |
+| Hunters | Peacock spider, *Maratus volans*, and southern pygmy perch, *Nannoperca australis* |
 
 No two look quite alike. Each has its own size, build, colour and markings, such as a banded coral krill or a two-tone honey sugar ant with a soldier's large head. An animal keeps its looks for life, and they make no difference to how well it does.
 
@@ -155,7 +166,7 @@ On a phone or tablet, tap **Care** for the sliders, **Life** for eggs, readings 
 | Minerals | Releases nutrients from stone. |
 | Skim | Buries a third of the algae on land. |
 | Prune | Cuts plants back and frees their nutrients. |
-| Krill, Beetle, Firefly and Ant eggs | Wake up to 8 krill or 4 of the others. This is your second chance after a crash. |
+| Krill, Beetle, Firefly, Ant, Spider and Perch, each with an egg | Wake up to 8 krill or 4 of the others. This is your second chance after a crash. |
 
 Click any krill, insect, fern, waterweed, flower, mushroom or patch of moss to open its card: health, food, size, age and what it needs. Every animal has a Roman name that it keeps for life. The card follows it until you close it or it dies. Plants of one kind share their health and growth, and differ in size.
 
@@ -177,7 +188,7 @@ Tap bare glass or open water to startle whatever is near. Hover over any control
 | `H`, **Hide** | Hide everything but the globe, or bring it back |
 | `F` | Full screen |
 
-The ambient sound is synthesised when the game starts, and it follows the tank: chords change with the season, and the pump, mist, crickets, birds and wind come and go. Browsers stay silent until your first click.
+The ambient sound is synthesised when the game starts, and it follows the tank. Slow chords with a few soft bell notes change with the season, all in one key, over quiet water, bubbles, mist, night insects, a distant bird and wind. Browsers stay silent until your first click.
 
 The tank saves itself every few seconds and pauses while you are away. The web version keeps it in that browser, and the desktop version in your app data folder (`%APPDATA%\krillarium` on Windows). **New tank** replaces it.
 

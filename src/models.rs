@@ -863,6 +863,177 @@ pub fn ant() -> Mesh {
     }
     m
 }
+
+/// A peacock spider, about one unit long, facing +x, with his fan spread.
+/// Params: 1 for the fan and 2 for the legs he waves; 1 for the part of him
+/// that tips up; how far down a leg; and the leg's beat.
+pub fn spider() -> Mesh {
+    let mut m = Mesh::default();
+    let part = |finish: f32| Part { finish, ..BODY };
+    let (fur, pale, dark, eye) = (rgb(0x9a8a78), rgb(0xe6dccb), rgb(0x3a322c), rgb(0x14161a));
+    // The broad front half, which is mostly head, with two pale stripes.
+    m.surface(
+        26,
+        16,
+        part(PLAIN),
+        |u, v| {
+            let (d, c) = (dir(u, v), vec3(0.17, 0.205, 0.0));
+            // Nearly square, seen from above.
+            let q = vec3(d.x.signum() * d.x.abs().powf(0.75), d.y, d.z.signum() * d.z.abs().powf(0.75));
+            (c + q * vec3(0.200, 0.125, 0.165), c)
+        },
+        |u, v, _| {
+            let d = dir(u, v);
+            if d.y > 0.2 && (d.z.abs() - 0.42).abs() < 0.09 { pale } else if d.x > 0.72 && d.y < 0.05 { pale } else if d.y < -0.3 { dark } else { fur }
+        },
+    );
+    let first = m.v.len();
+    m.surface(
+        24,
+        14,
+        part(PLAIN),
+        |u, v| {
+            let (d, c) = (dir(u, v), vec3(-0.225, 0.195, 0.0));
+            (c + d * vec3(0.215, 0.130, 0.150), c)
+        },
+        |u, v, _| {
+            let d = dir(u, v);
+            if d.y > 0.0 && (d.z.abs() < 0.10 || (d.z.abs() - 0.62).abs() < 0.07) { pale } else if d.y < -0.4 { dark } else { fur }
+        },
+    );
+    for v in &mut m.v[first..] {
+        v.params = [0.0, 1.0, 0.0, 0.0];
+    }
+    // The fan: a thin upright disc in bands of blue, green and scarlet.
+    let first = m.v.len();
+    m.surface(
+        40,
+        22,
+        part(PLAIN),
+        |u, v| {
+            let (d, c) = (dir(u, v), vec3(-0.22, 0.46, 0.0));
+            (c + vec3(d.x * 0.018, d.y * 0.265, d.z * 0.33), c)
+        },
+        |u, v, _| {
+            let d = dir(u, v);
+            let (r, z) = (d.y.hypot(d.z), d.z.abs());
+            if r > 0.93 {
+                pale
+            } else if r > 0.80 {
+                rgb(0xe9a23a)
+            } else if (z * 11.0).sin() > 0.45 || (d.y * 9.0 + 1.2).sin() > 0.86 {
+                rgb(0xe0492f)
+            } else {
+                rgb(0x2f7fd0).lerp(rgb(0x35c0a5), (0.5 + 0.7 * d.y).clamp(0.0, 1.0))
+            }
+        },
+    );
+    for v in &mut m.v[first..] {
+        v.params = [1.0, 0.0, 0.0, 0.0];
+    }
+    for z in [-1.0, 1.0f32] {
+        // Two great eyes in front, two beside them, and two more on top.
+        for (at, r) in [(vec3(0.352, 0.232, z * 0.058), 0.056), (vec3(0.322, 0.245, z * 0.134), 0.033), (vec3(0.13, 0.312, z * 0.118), 0.024)] {
+            m.ball(at, Vec3::splat(r), 12, part(SMOOTH), eye);
+            m.ball(at + vec3(r * 0.72, r * 0.46, -z * r * 0.2), Vec3::splat(r * 0.27), 6, part(PLAIN), Vec3::splat(0.97));
+        }
+        // Pale furry feelers held before its face.
+        m.tube(6, 7, part(PLAIN), |v| vec3(0.345 + 0.075 * (v * PI).sin(), 0.165 - 0.115 * v, z * (0.075 - 0.02 * v)), |v| 0.030 * (1.15 - 0.5 * v), |_, _, _| pale);
+        for i in 0..4 {
+            let first = m.v.len();
+            let x = 0.285 - i as f32 * 0.085;
+            let (sweep, long) = ([0.22, 0.06, -0.14, -0.30][i], [1.0, 0.92, 1.12, 1.05][i]);
+            m.tube(
+                6,
+                12,
+                part(PLAIN),
+                |v| {
+                    let knee = (v / 0.42).min(1.0);
+                    vec3(x + sweep * v, 0.165 + 0.115 * knee - 0.480 * (v - 0.42).max(0.0), z * (0.115 + long * (0.150 * knee + 0.190 * (v - 0.42).max(0.0))))
+                },
+                |v| if v < 0.42 { 0.034 } else if v < 0.75 { 0.023 } else { 0.014 },
+                |_, v, _| if (v * 6.0).fract() < 0.28 { pale } else { fur * 0.8 },
+            );
+            for v in &mut m.v[first..] {
+                let out = ((v.pos[2].abs() - 0.115) / 0.25).clamp(0.0, 1.0);
+                v.params = [if i == 2 { 2.0 } else { 0.0 }, 0.0, out, if (i % 2 == 0) == (z > 0.0) { 0.0 } else { 0.5 }];
+            }
+        }
+    }
+    m
+}
+
+/// A pygmy perch, about one unit long, facing +x.
+/// Params: how far along the body; 1 for fins; how far out a side fin.
+pub fn perch() -> Mesh {
+    let mut m = Mesh::default();
+    let part = |finish: f32| Part { finish, ..BODY };
+    let (back, side, belly) = (rgb(0x6f6f62), rgb(0xa9a898), rgb(0xe9e4d4));
+    // Half its height at each point from nose to tail.
+    let deep = |s: f32| 0.040 + 0.135 * (s.powf(0.62) * PI * 0.98).sin().max(0.0).powf(0.9) - 0.006 * s;
+    let nose = |s: f32| (s / 0.05).min(1.0).sqrt() * ((1.0 - s) / 0.02).clamp(0.0, 1.0).sqrt();
+    m.surface(
+        28,
+        44,
+        part(PLAIN),
+        |u, v| {
+            let c = vec3(0.47 - 0.82 * v, -0.012 * (v * PI).sin(), 0.0);
+            let (s, k) = (u * TAU).sin_cos();
+            let r = deep(v) * nose(v);
+            (c + vec3(0.0, s * r, k * r * (0.60 - 0.30 * v)), c)
+        },
+        |u, v, n| {
+            let gill = (v - 0.245 - 0.025 * (u * TAU).sin().powi(2)).abs() < 0.008 && n.y.abs() < 0.8;
+            let mouth = v < 0.055 && (u * TAU).sin() < -0.10 && (u * TAU).sin() > -0.42;
+            let base = if n.y > 0.0 { side.lerp(back, n.y.powf(0.8)) } else { side.lerp(belly, (-n.y * 1.6).min(1.0)) };
+            // Rows of scales.
+            let scale = 1.0 - 0.07 * ((v * 46.0 + (u * 28.0).floor() % 2.0 * 0.5).fract() - 0.5).abs() * (v > 0.26) as u8 as f32;
+            if gill || mouth { back * 0.55 } else { base * scale }
+        },
+    );
+    for v in &mut m.v {
+        v.params = [((0.47 - v.pos[0]) / 0.82).clamp(0.0, 1.3), 0.0, 0.0, 0.0];
+    }
+    // Fins, each a thin lens with rays.
+    let (web, ray) = (rgb(0xd8cfae), rgb(0xa99b72));
+    let mut fin = |c: Vec3, size: Vec3, lean: f32, side: f32| {
+        let first = m.v.len();
+        m.surface(
+            22,
+            12,
+            part(PLAIN),
+            |u, v| {
+                let d = dir(u, v);
+                (c + vec3(d.x * size.x - lean * d.y * size.x, d.y * size.y, d.z * size.z), c)
+            },
+            |u, v, _| {
+                let d = dir(u, v);
+                if (d.x * 17.0).sin() > 0.4 { ray } else { web }
+            },
+        );
+        for v in &mut m.v[first..] {
+            let s = ((0.47 - v.pos[0]) / 0.82).clamp(0.0, 1.35);
+            v.params = [s, 1.0, if side == 0.0 { 0.0 } else { ((0.20 - v.pos[0]) / 0.18).clamp(0.0, 1.0) }, 0.0];
+        }
+    };
+    fin(vec3(-0.420, 0.0, 0.0), vec3(0.105, 0.120, 0.010), 0.0, 0.0);
+    fin(vec3(0.075, 0.165, 0.0), vec3(0.130, 0.075, 0.009), 0.30, 0.0);
+    fin(vec3(-0.130, 0.125, 0.0), vec3(0.095, 0.080, 0.009), 0.45, 0.0);
+    fin(vec3(-0.130, -0.115, 0.0), vec3(0.085, 0.070, 0.009), -0.45, 0.0);
+    fin(vec3(0.120, -0.165, 0.030), vec3(0.055, 0.055, 0.008), -0.6, 0.0);
+    fin(vec3(0.120, -0.165, -0.030), vec3(0.055, 0.055, 0.008), -0.6, 0.0);
+    fin(vec3(0.120, -0.045, 0.100), vec3(0.085, 0.045, 0.009), 0.0, 1.0);
+    fin(vec3(0.120, -0.045, -0.100), vec3(0.085, 0.045, 0.009), 0.0, -1.0);
+    for z in [-1.0, 1.0f32] {
+        let first = m.v.len();
+        m.ball(vec3(0.352, 0.040, z * 0.066), vec3(0.036, 0.036, 0.016), 14, part(SMOOTH), rgb(0xe8c56a));
+        m.ball(vec3(0.354, 0.040, z * 0.074), vec3(0.023, 0.023, 0.013), 12, part(SMOOTH), rgb(0x14161a));
+        for v in &mut m.v[first..] {
+            v.params = [0.14, 0.0, 0.0, 0.0];
+        }
+    }
+    m
+}
 const WHITE_LEAF: Vec3 = Vec3::new(0.90, 0.93, 0.78);
 
 /// Corners of a square, for particles and full-screen shapes.
@@ -896,7 +1067,7 @@ mod tests {
         for seed in 0..6 {
             let l = Land::new(seed);
             let [ferns, weeds, ground, trees] = flora(&l);
-            for (name, m) in [("land", land(&l)), ("water", water(&l)), ("props", props(&l)), ("ferns", ferns), ("trees", trees), ("ant", ant()), ("weeds", weeds), ("ground", ground), ("fittings", fittings()), ("krill", krill()), ("beetle", beetle()), ("firefly", firefly())] {
+            for (name, m) in [("land", land(&l)), ("water", water(&l)), ("props", props(&l)), ("ferns", ferns), ("trees", trees), ("ant", ant()), ("spider", spider()), ("perch", perch()), ("weeds", weeds), ("ground", ground), ("fittings", fittings()), ("krill", krill()), ("beetle", beetle()), ("firefly", firefly())] {
                 if seed == 0 {
                     println!("{name}: {} vertices, {} triangles", m.v.len(), m.i.len() / 3);
                 }

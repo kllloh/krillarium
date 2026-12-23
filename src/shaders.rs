@@ -327,7 +327,19 @@ void main() {
         o = mix(vec3(0.38, 0.12, 0.0), o, step(abs(in_params.x - i_look.w), 0.1));
         v_o.w = 0.0;
     }
-    if (i_tint.y > 3.2) {
+    if (i_tint.y > 7.0) v_o.w = 1.0 - step(0.5, in_params.y);
+    else if (i_tint.y > 5.0) {
+        // A spider's fan, which only males have, opens behind him as he dances.
+        float fan = step(abs(in_params.x - 1.0), 0.1), up = i_tint.z * i_look.w;
+        v_o.w = 1.0 - fan;
+        o = mix(o, vec3(-0.20, 0.20, 0.0) + (o - vec3(-0.20, 0.20, 0.0)) * vec3(1.0, up, up), fan);
+        o.x += fan * 0.10 * up;
+        // His back tips up with it, and he waves his third legs.
+        float a = 0.75 * up * in_params.y;
+        vec2 q = o.xy - vec2(-0.02, 0.17);
+        o.xy = vec2(-0.02, 0.17) + vec2(q.x * cos(a) + q.y * sin(a), q.y * cos(a) - q.x * sin(a));
+        o.y += step(1.5, in_params.x) * in_params.z * up * (0.42 + 0.10 * sin(u_gnd.w * 7.0 + sign(o.z)));
+    } else if (i_tint.y > 3.2) {
         v_o.w = 1.0 - in_params.x;
         if (i_look.w > 0.5 && o.x > 0.17) o = mix(o, vec3(0.20, 0.22, 0.0) + (o - vec3(0.20, 0.22, 0.0)) * 1.34, 1.0 - in_params.x);
     }
@@ -336,7 +348,7 @@ void main() {
     o *= vec3(i_look.z, vec2(inversesqrt(i_look.z)));
     float code = i_look.x;
     v_l = vec4(floor(code / 65536.0), mod(floor(code / 256.0), 256.0), mod(code, 256.0), i_look.y * 255.0) / 255.0;
-    v_o.w *= 1.0 - step(0.5, in_params.z) * 0.5;
+    if (i_tint.y < 7.0) v_o.w *= 1.0 - step(0.5, in_params.z) * 0.5;
     // Slow breaths.
     o *= 1.0 + 0.035 * sleep * sin(u_gnd.w * 1.7 + ph);
     if (i_tint.y < 0.5) {
@@ -351,6 +363,13 @@ void main() {
         o.x += sin(ph * 11.0 + in_params.w * 6.283) * in_params.z * 0.16;
         // Settle down between the feet.
         o.y -= 0.085 * sleep * (1.0 - in_params.z);
+    } else if (i_tint.y > 7.0) {
+        // A fish: the wave grows towards its tail, and its side fins fan.
+        o.z += sin(i_dir.w * 1.1 - s * 3.6) * s * s * 0.13 * (1.0 - 0.7 * sleep);
+        o.z += sign(o.z) * in_params.z * 0.05 * (1.0 + sin(u_gnd.w * 5.0 + ph));
+    } else if (i_tint.y > 5.0) {
+        o.x += sin(ph * 13.0 + in_params.w * 6.283) * in_params.z * 0.12;
+        o.y -= 0.07 * sleep * (1.0 - in_params.z);
     } else if (i_tint.y > 3.2) {
         // An ant: three legs down and three up, and a leaf only when it has one.
         o.x += sin(ph * 15.0 + in_params.w * 6.283) * in_params.z * 0.13;
@@ -370,7 +389,9 @@ void main() {
     mat3 m = mat3(f, u, r);
     vec3 n = m * in_normal;
     vec3 p = i_pos.xyz + m * o * i_pos.w;
-    v_p = p; v_n = n; v_c = in_color; v_k = vec4(i_tint.xyz, max(sleep, blink));
+    v_p = p; v_n = n; v_c = in_color;
+    // In the breeding season some perch have red fins.
+    if (i_tint.y > 7.0 && in_params.y > 0.5 && i_look.w > 0.5) v_c.rgb = vec3(0.86, 0.30, 0.18) * (0.6 + 0.6 * in_color.g); v_k = vec4(i_tint.xyz, max(sleep, blink));
     gl_Position = u_vp * vec4(p, 1.0);
 }"#)
 }
@@ -380,7 +401,7 @@ varying vec3 v_p; varying vec3 v_n; varying vec4 v_c; varying vec4 v_k; varying 
 // The animal's own coat over the model's colours, which keep their shading.
 vec3 coat(vec3 base) {
     float l = dot(base, vec3(0.35, 0.55, 0.10));
-    float usual = v_k.y < 0.5 ? 0.62 : v_k.y < 1.5 ? 0.36 : v_k.y < 3.2 ? 0.30 : 0.33;
+    float usual = v_k.y < 0.5 ? 0.62 : v_k.y < 1.5 ? 0.36 : v_k.y < 3.2 ? 0.30 : v_k.y < 5.0 ? 0.33 : v_k.y < 7.0 ? 0.46 : 0.58;
     float shade = clamp(l / usual, 0.30, 1.30);
     vec3 own = v_l.rgb, o = v_o.xyz;
     float light = dot(own, vec3(0.35, 0.55, 0.10));
@@ -395,7 +416,7 @@ vec3 coat(vec3 base) {
         g.x += 0.5 * mod(floor(g.y), 2.0);
         m = smoothstep(0.34, 0.26, length(fract(g) - 0.5));
     } else if (marks > 0.5) m = smoothstep(0.30, 0.42, abs(fract(o.x * 5.0) - 0.5));
-    m *= smoothstep(0.02, 0.10, o.y + (v_k.y < 0.5 ? 0.16 : v_k.y < 3.2 && v_k.y > 1.5 ? 0.10 : 0.0));
+    m *= smoothstep(0.02, 0.10, o.y + (v_k.y < 0.5 ? 0.16 : v_k.y < 3.2 && v_k.y > 1.5 ? 0.10 : v_k.y > 7.0 ? 0.20 : 0.0));
     vec3 c = mix(own, other, clamp(m, 0.0, 1.0) * 0.9) * shade;
     return mix(base, c, v_o.w * (v_k.y < 0.5 ? 0.88 : 0.90));
 }
@@ -404,7 +425,7 @@ void main() {
     vec3 base = v_c.rgb;
     bool eye = v_c.a > 1.5 && v_c.a < 2.5 && v_k.y < 1.5;
     if (v_c.a < 1.5) base = coat(base);
-    if (!eye) base = strain(base, v_k.y > 3.2 ? (v_k.y - 4.0) * 2.0 : v_k.y > 1.5 ? (v_k.y - 2.5) * 2.0 : v_k.z);
+    if (!eye) base = strain(base, v_k.y > 3.2 ? (v_k.y - (v_k.y > 7.0 ? 8.0 : v_k.y > 5.0 ? 6.0 : 4.0)) * 2.0 : v_k.y > 1.5 ? (v_k.y - 2.5) * 2.0 : v_k.z);
     base = mix(base, vec3(0.90, 0.89, 0.88), v_k.x * 0.7);
     vec3 c = lit(base, n, v_p, eye ? 0.9 : v_c.a > 1.5 ? 0.7 : 0.35);
     if (v_k.y < 0.5) {

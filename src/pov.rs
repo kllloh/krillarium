@@ -39,6 +39,9 @@ pub struct Ride {
     pub aged: bool,
 }
 
+/// How many kinds of animal there are.
+const KINDS: i32 = 6;
+
 /// The kinds in the order they are visited.
 pub fn rank(sim: &Sim, id: f64) -> Option<usize> {
     if sim.krill.iter().any(|k| k.lifespan == id) {
@@ -48,6 +51,8 @@ pub fn rank(sim: &Sim, id: f64) -> Option<usize> {
         BugKind::Beetle => 1,
         BugKind::Firefly => 2,
         BugKind::Ant => 3,
+        BugKind::Spider => 4,
+        BugKind::Perch => 5,
     })
 }
 
@@ -55,15 +60,15 @@ pub fn rank(sim: &Sim, id: f64) -> Option<usize> {
 pub fn next(sim: &Sim, from: Option<f64>, step: i32, hop: usize) -> Option<f64> {
     let first = from.and_then(|id| rank(sim, id)).map_or(0, |r| r as i32 + step);
     // To begin with, anyone awake will do. After that, each kind has its turn.
-    let start = if from.is_none() { 0 } else { 4 };
-    (start..8).find_map(|i| {
-        let kind = (first + i * step.signum().max(-1)).rem_euclid(4) as usize;
+    let start = if from.is_none() { 0 } else { KINDS };
+    (start..2 * KINDS).find_map(|i| {
+        let kind = (first + i * step.signum().max(-1)).rem_euclid(KINDS) as usize;
         let all: Vec<(f64, f64)> = match kind {
             0 => sim.krill.iter().filter(|k| k.placed).map(|k| (k.lifespan, k.sleep as f64)).collect(),
             _ => sim.bugs.iter().filter(|b| b.placed && rank(sim, b.lifespan) == Some(kind)).map(|b| (b.lifespan, b.sleep as f64)).collect(),
         };
         let awake: Vec<_> = all.iter().filter(|a| a.1 < 0.2).copied().collect();
-        let from = if awake.is_empty() && i >= 4 { all } else { awake };
+        let from = if awake.is_empty() && i >= KINDS { all } else { awake };
         (!from.is_empty()).then(|| from[hop % from.len()].0)
     })
 }
@@ -128,7 +133,7 @@ mod tests {
             let mut scene = Scene::new(seed);
             (0..60).for_each(|_| scene.animate(&mut sim, 1.0 / 60.0, 1.0));
             let mut at = None;
-            for kind in 0..4 {
+            for kind in 0..KINDS as usize {
                 at = next(&sim, at, 1, kind);
                 let Some(id) = at else { panic!("no animals") };
                 let mut ride = Ride::new(id, &scene, &sim).unwrap();
@@ -158,13 +163,13 @@ mod tests {
             s
         };
         let mut at = None;
-        let mut seen = [0; 4];
-        for hop in 0..8 {
+        let mut seen = [0; KINDS as usize];
+        for hop in 0..12 {
             at = next(&sim, at, 1, hop);
             seen[rank(&sim, at.unwrap()).unwrap()] += 1;
         }
         let kinds = seen.iter().filter(|n| **n > 0).count();
-        assert!(kinds >= 3 && seen.iter().all(|n| *n <= 8 / kinds + 1), "{seen:?}");
+        assert!(kinds >= 3 && seen.iter().all(|n| *n <= 12 / kinds + 1), "{seen:?}");
         let on = next(&sim, at, 1, 0);
         assert_eq!(rank(&sim, next(&sim, on, -1, 0).unwrap()), rank(&sim, at.unwrap()));
     }

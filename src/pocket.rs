@@ -222,7 +222,7 @@ impl App {
         // Two columns of readings.
         let half = (w - 10.0) / 2.0;
         for (i, (name, value, _, fine)) in self.readings().into_iter().enumerate() {
-            let (lx, ly) = (x + (i % 2) as f32 * (half + 10.0), y + 51.0 + (i / 2) as f32 * 11.0);
+            let (lx, ly) = (x + (i % 2) as f32 * (half + 10.0), y + 50.0 + (i / 2) as f32 * 9.6);
             cv.text(name, lx, ly, 8.4, if fine { SOFT } else { CORAL }, Align::Left);
             cv.text(&value, lx + half, ly, 8.4, if fine { TEXT } else { CORAL }, Align::Right);
         }
@@ -345,8 +345,8 @@ impl App {
             }
         } else {
             for (i, k) in Kind::ALL.into_iter().enumerate() {
-                let ty = y + 36.0 + i as f32 * 16.0;
-                cv.dot(x + 13.0, ty + 3.6, 2.4, [CORAL, SKY, SAND, ROSE, SOFT, MOSS, LEAF][i]);
+                let ty = y + 34.0 + i as f32 * 13.4;
+                cv.dot(x + 13.0, ty + 3.6, 2.4, KIND_COLOURS[i]);
                 cv.text(k.name(), x + 20.0, ty, 8.6, TEXT, Align::Left);
                 let words = self.sim.strain(k).map_or("None left".into(), |g| format!("{:.0}C, {}", k.best() + g.warm, if g.age < 0.5 { "wild".into() } else { format!("gen {:.0}", g.age) }));
                 cv.text(&words, x + w - 12.0, ty, 8.2, SOFT, Align::Right);
@@ -388,7 +388,7 @@ impl App {
             }
             Tab::Animals => {
                 let (_, _, name, price, blurb) = STOCK[i];
-                if self.tile(cv, 10 + i, x, y, w, name, price, blurb, false) && self.restock(i) {
+                if self.tile(cv, stock_icon(i), x, y, w, name, price, blurb, false) && self.restock(i) {
                     self.shop = false;
                 }
             }

@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::gfx::Portrait;
-use crate::guide::{self, CHAPTERS, PAGES, PRIZES, RARE};
+use crate::guide::{self, Who, CHAPTERS, PAGES, PRIZES};
 
 const LEFT: f32 = 114.0;
 
@@ -92,7 +92,7 @@ impl App {
         } else {
             say(p.clue, TEXT);
             say(
-                &match (here.len(), i < 8) {
+                &match (here.len(), matches!(p.who, Who::Animal(_))) {
                     (0, true) => "None here just now. More may hatch.".into(),
                     (0, false) => "None here just now. Another tank may grow it.".into(),
                     (1, _) => "There is one in your globe now.".into(),
@@ -101,13 +101,13 @@ impl App {
                 SOFT,
             );
         }
-        if i < RARE.len() && known {
+        if let Some(form) = guide::rare_form(i).filter(|_| known) {
             if self.found.has_rare(i) {
-                say(&format!("Rare form found: {}.", RARE[i]), LEAF);
+                say(&format!("Rare form found: {form}."), LEAF);
             } else if here.iter().any(|h| h.1) {
-                say(&format!("Rare form: {}. One is here now!", RARE[i]), SAND);
+                say(&format!("Rare form: {form}. One is here now!"), SAND);
             } else {
-                say(&format!("Rare form: {}. None here now.", RARE[i]), SOFT);
+                say(&format!("Rare form: {form}. None here now."), SOFT);
             }
         }
         at
@@ -144,10 +144,10 @@ impl App {
         cv.text(&self.tally(), x + SHOP_W - 36.0, y + 13.0, 8.6, SOFT, Align::Right);
         let mut tx = x + 12.0;
         for (c, (name, range)) in CHAPTERS.into_iter().enumerate() {
-            if self.button(cv, tx, y + 31.0, 56.0, name, chapter_of(self.folio) == c, None) {
+            if self.button(cv, tx, y + 31.0, 47.0, name, chapter_of(self.folio) == c, None) {
                 self.folio = range.start;
             }
-            tx += 59.0;
+            tx += 49.0;
         }
         let range = CHAPTERS[chapter_of(self.folio)].1.clone();
         let got = range.clone().filter(|i| self.found.has(*i)).count();
@@ -178,7 +178,7 @@ impl App {
         }
         if !self.spread {
             let (mut tx, mut ty) = (x + 8.0, y + 7.0);
-            for (c, ((name, range), bw)) in CHAPTERS.into_iter().zip([45.0, 45.0, 42.0, 45.0, 36.0]).enumerate() {
+            for (c, ((name, range), bw)) in CHAPTERS.into_iter().zip([45.0, 45.0, 42.0, 45.0, 36.0, 47.0]).enumerate() {
                 if tx + bw > x + w - 28.0 {
                     (tx, ty) = (x + 8.0, ty + TALL + 3.0);
                 }
