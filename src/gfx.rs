@@ -1,6 +1,9 @@
 //! The graphics card side: uploads the models and draws a frame in layers.
 
 use crate::burrows::{Burrows, GLASS_H, GLASS_W, TOP};
+use crate::coats::Coat;
+use crate::genes::Kind;
+use crate::guide::{Who, PAGES};
 use crate::land::Land;
 use crate::models::{self, Mesh, Vert};
 use crate::shaders;
@@ -202,6 +205,18 @@ struct Model {
     n: i32,
 }
 
+/// The picture on an open page of the field guide.
+pub struct Portrait {
+    pub page: usize,
+    /// How an animal looks.
+    pub coat: Option<Coat>,
+    /// Only a shape is shown until it has been found.
+    pub known: bool,
+    /// Where, in points.
+    pub rect: [f32; 4],
+    pub time: f32,
+}
+
 struct World {
     seed: u64,
     /// Which arrangement of trinkets this shows.
@@ -240,6 +255,8 @@ pub struct Gfx {
     copy: Pipeline,
     /// Where the picture goes first when it is drawn small, and its size.
     small: Option<(RenderPass, TextureId, TextureId, (u32, u32))>,
+    /// The last plant drawn for the guide: its page, height and reach.
+    sitter: Option<(usize, Model, f32, f32)>,
 }
 
 fn upload(ctx: &mut dyn RenderingBackend, m: &Mesh) -> Model {
@@ -366,6 +383,7 @@ impl Gfx {
             world: None,
             copy,
             small: None,
+            sitter: None,
         })
     }
 
@@ -633,6 +651,88 @@ impl Gfx {
             model(ctx, &self.square, &[picture]);
             ctx.end_render_pass();
         }
+    }
+
+    /// Draw one plant or animal by itself, slowly turning, in even light.
+    pub fn portrait(&mut self, ctx: &mut dyn RenderingBackend, (w, h): (f32, f32), k: f32, p: &Portrait) {
+        let kind = match PAGES[p.page].who {
+            Who::Animal(kind) => Some([Kind::Krill, Kind::Beetle, Kind::Firefly, Kind::Ant].iter().position(|o| *o == kind).unwrap()),
+            _ => None,
+        };
+        if kind.is_none() && self.sitter.as_ref().is_none_or(|s| s.0 != p.page) {
+            if let Some((_, m, ..)) = self.sitter.take() {
+                ctx.delete_buffer(m.vb);
+                ctx.delete_buffer(m.ib);
+            }
+            let mesh = models::portrait(PAGES[p.page].who);
+            let at = || mesh.v.iter().map(|v| Vec3::from(v.root) + Vec3::from(v.pos));
+            let (tall, reach) = (at().map(|p| p.y).fold(0.0, f32::max), at().map(|p| p.x.hypot(p.z)).fold(0.0, f32::max));
+            self.sitter = Some((p.page, upload(ctx, &mesh), tall, reach));
+        }
+        let turn = 0.6 + p.time * 0.35;
+        let round = macroquad::math::Mat3::from_rotation_y(turn);
+        let (s, c) = 0.36f32.sin_cos();
+        let (view, right, up) = (round * vec3(0.0, s, c), round * Vec3::X, round * vec3(0.0, c, -s));
+        let aspect = p.rect[2] / p.rect[3];
+        // The middle of what is drawn, and how much must fit above and beside it.
+        let (mid, tall, wide) = match (kind, &self.sitter) {
+            (None, Some((_, _, tall, reach))) => (tall * 0.5, tall * 0.5 * c + reach * s * 0.85, *reach),
+            (Some(1), _) => (0.16, 0.42, 0.74),
+            (Some(0), _) => (0.0, 0.46, 0.76),
+            _ => (0.10, 0.44, 0.74),
+        };
+        let half = tall.max(wide / aspect) * 1.08;
+        let (zx, zy) = (1.0 / (half * aspect), 1.0 / half);
+        let rows = |x: Vec4, y: Vec4, z: Vec4| Mat4::from_cols(x, y, z, vec4(0.0, 0.0, 0.0, 1.0)).transpose();
+        let zero = Vec4::ZERO;
+        let u = Uniforms {
+            vp: rows((right * zx).extend(0.0), (up * zy).extend(-mid * c * zy), (-view * 0.4).extend(0.0)),
+            // Nothing stands between it and the light.
+            lvp: rows(zero, zero, vec4(0.0, 0.0, 0.0, -1.0)),
+            light: (round * vec3(-0.45, 0.75, 0.50)).normalize().extend(1.0),
+            lamp: vec4(1.0, 1.0, 1.0, 1.0),
+            sky: zero,
+            gnd: vec4(0.0, 0.0, 0.0, p.time),
+            view: view.extend(2.0 * half / (p.rect[3] * k)),
+            right: right.extend(0.0),
+            up: up.extend(0.0),
+            // Far below, so that it is seen dry.
+            water: vec4(-9.0, 0.0, 0.0, 0.0),
+            season: zero,
+            grow: vec4(1.0, 1.0, 1.0, 1.0),
+            grow2: vec4(1.1, 1.1, 0.0, 0.0),
+            cam: vec4(0.0, 0.0, zx, zy),
+            extra: vec4(0.0, 0.0, 0.0, !p.known as u8 as f32),
+            soil: zero,
+            eye: zero,
+            head: zero,
+            ripples: [vec4(9.0, 9.0, 0.0, 0.0); 8],
+            flies: [zero; 6],
+        };
+        ctx.begin_default_pass(PassAction::Clear { color: None, depth: Some(1.0), stencil: None });
+        let [x, y, pw, ph] = p.rect.map(|v| v * k);
+        ctx.apply_viewport(x as i32, (h - y - ph) as i32, pw as i32, ph as i32);
+        debug_assert!(x + pw <= w + 1.0);
+        if let (Some(n), Some(coat)) = (kind, &p.coat) {
+            let (m, b) = &self.creatures[n];
+            let one = Creature {
+                pos: [0.0, 0.0, 0.0, coat.size],
+                dir: [1.0, 0.0, 0.0, p.time * 0.5],
+                tint: [0.0, [0.0, 1.0, 2.5, 4.0][n], if n == 2 { 0.7 } else { 0.0 }, 0.0],
+                look: coat.packed(),
+            };
+            ctx.buffer_update(*b, BufferSource::slice(&[one]));
+            ctx.apply_pipeline(&self.creature);
+            ctx.apply_uniforms(UniformsSource::table(&u));
+            ctx.apply_bindings_from_slice(&[m.vb, *b], m.ib, &[self.shadow_map]);
+            ctx.draw(0, m.n, 1);
+        } else if let Some((_, m, ..)) = &self.sitter {
+            ctx.apply_pipeline(&self.solid);
+            ctx.apply_uniforms(UniformsSource::table(&u));
+            ctx.apply_bindings_from_slice(&[m.vb], m.ib, &[self.shadow_map]);
+            ctx.draw(0, m.n, 1);
+        }
+        ctx.end_render_pass();
     }
 
     /// Draw the panel's shapes on top, in order.

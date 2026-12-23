@@ -231,6 +231,8 @@ void main() {
     else if (v_c.a > 2.5) c = mix(vec3(0.30, 0.31, 0.34), vec3(1.0, 0.98, 0.93), u_lamp.w);
     // Decorations keep their colours under water.
     gl_FragColor = vec4(through_water(c, v_p, 1.0 - u_extra.y), 1.0);
+    // In the guide, a shape is all there is until it has been found.
+    gl_FragColor.rgb = mix(gl_FragColor.rgb, vec3(0.765, 0.808, 0.824), u_extra.w);
 }"#)
 }
 
@@ -415,6 +417,7 @@ void main() {
         c = mix(c, WHITE * page(), 0.5);
     }
     gl_FragColor = vec4(through_water(c, v_p, 0.42), 1.0);
+    gl_FragColor.rgb = mix(gl_FragColor.rgb, vec3(0.765, 0.808, 0.824), u_extra.w);
 }"#)
 }
 

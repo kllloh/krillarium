@@ -96,6 +96,11 @@ impl Canvas {
         let half = t.text.chars().count() as f32 * t.size * 0.25;
         Some((t.x + match t.align { Align::Left => half, Align::Mid => 0.0, Align::Right => -half }, t.y + t.size * 0.35))
     }
+    /// Foot of the last line that starts above this.
+    #[cfg(test)]
+    pub fn lowest_above(&self, y: f32) -> f32 {
+        self.words.iter().filter(|t| t.y + t.size * 0.35 < y - 1.0).map(|t| t.y + t.size * 0.8).fold(0.0, f32::max)
+    }
     /// Something that has spilled over the edge of the window.
     #[cfg(test)]
     pub fn outside(&self) -> Option<String> {

@@ -3,7 +3,8 @@
 
 use crate::audio::{Cue, Mix};
 use crate::canvas::*;
-use crate::gfx::{Eye, Frame, Look, Spark};
+use crate::gfx::{Eye, Frame, Look, Portrait, Spark};
+use crate::guide::Found;
 use crate::land::{Brush, Shape};
 use crate::pov::{self, Ride};
 use crate::scene::{Flourish, Scene, RS, VIEW_H, VIEW_W, Removal};
@@ -15,6 +16,8 @@ use crate::stats::{self, Subject};
 
 #[path = "pocket.rs"]
 pub mod pocket;
+#[path = "book.rs"]
+mod book;
 use pocket::Page;
 
 pub const PANEL_W: f32 = 172.0;
@@ -146,6 +149,16 @@ pub struct App {
     pub pearls: f64,
     pub shop: bool,
     pub tab: Tab,
+    /// The field guide: what is in it, whether it is open, at which page, and
+    /// on phones whether that page or the list is showing.
+    pub found: Found,
+    pub book: bool,
+    pub folio: usize,
+    pub spread: bool,
+    /// A page filled in since the guide was last opened.
+    fresh: Option<usize>,
+    /// The picture to draw over the open page.
+    pub portrait: Option<Portrait>,
     /// A treat in hand, to give or to drop.
     pub treat: Option<Treat>,
     /// Each kind's average traits when last reported on.
@@ -214,6 +227,12 @@ impl App {
             pearls: PURSE,
             shop: false,
             tab: Tab::Decor,
+            found: Found::default(),
+            book: false,
+            folio: 0,
+            spread: false,
+            fresh: None,
+            portrait: None,
             treat: None,
             told: None,
             placing: None,
@@ -238,6 +257,7 @@ impl App {
     pub fn to_text(&mut self) -> String {
         let gear: String = self.sim.gear.iter().map(|g| if *g { '1' } else { '0' }).collect();
         let mut s = format!("seed {}\nsound {}\nshop {:.3} {gear}\nside {:.3}\n", self.seed, self.sound as u8, self.pearls, (self.scene.eye.yaw + self.turning).rem_euclid(std::f32::consts::TAU));
+        s += &format!("guide {} {}\n", self.found.pages, self.found.rare);
         for t in &self.scene.land.trinkets {
             s += &format!("decor {} {} {} {}\n", t.item as u8, t.at.x, t.at.y, t.turn);
         }
@@ -268,6 +288,7 @@ impl App {
                     app.pearls = pearls.parse().ok().filter(|p| (0.0..1e6).contains(p))?;
                     gear.iter_mut().zip(owned.chars()).for_each(|(g, c)| *g = c == '1');
                 }
+                ["guide", pages, rare] => app.found = Found::read(pages, rare)?,
                 ["side", yaw] => app.turn_to(yaw.parse().ok().filter(|y: &f32| y.abs() < 10.0)?),
                 ["decor", item, x, y, turn] => {
                     let item = *Item::ALL.get(item.parse::<usize>().ok()?)?;
@@ -486,6 +507,7 @@ impl App {
     pub fn close_card(&mut self) {
         self.watch = None;
         self.shop = false;
+        self.book = false;
         self.placing = None;
         self.treat = None;
         self.end_stroke();
@@ -670,6 +692,8 @@ impl App {
             w.right = self.zoom_to > 1 && (self.scene.picture(p).x - self.cam.0) * scale < -60.0;
             self.scene.greet(p);
         }
+        let who = w.who;
+        self.sighted(who);
         true
     }
     /// Search the picture for a kind of thing and open its card.
@@ -696,6 +720,7 @@ impl App {
         self.ride = Ride::new(id, &self.scene, &self.sim);
         self.scene.rider = self.ride.as_ref().map(|r| r.id);
         self.woke = self.clock;
+        self.sighted(if pov::rank(&self.sim, id) == Some(0) { Subject::Krill(id) } else { Subject::Bug(id) });
     }
     /// Move on to another kind of animal, starting with the krill.
     pub fn ride_next(&mut self, step: i32) {
@@ -881,6 +906,7 @@ impl App {
     /// Handle the pointer, lay out the panel, and say what the picture shows.
     pub fn draw(&mut self, cv: &mut Canvas, ptr: Pointer, pixels_per_point: f32) -> Frame {
         self.ptr = ptr;
+        self.portrait = None;
         self.hint = None;
         if !ptr.down {
             self.changed |= self.dragging.is_some();
@@ -908,15 +934,15 @@ impl App {
         let (sx, sy) = ((room - SHOP_W) / 2.0, ((cv.h - SHOP_H) / 2.0 - 25.0).max(8.0));
         let on_purse = !self.bare && !self.compact && self.over(room - 112.0, 6.0, 112.0, 46.0);
         let on_tools = !self.compact && self.tool.is_some() && self.over(room - BUILD_W - 10.0, cv.h - 59.0, BUILD_W + 10.0, 24.0);
-        let on_stage = if self.bare { self.over(cv.w - 50.0, cv.h - 32.0, 50.0, 32.0) } else if self.compact { self.covered() } else { self.over(room - 251.0, cv.h - 32.0, 251.0, 32.0) };
+        let on_stage = if self.bare { self.over(cv.w - 50.0, cv.h - 32.0, 50.0, 32.0) } else if self.compact { self.covered() } else { self.over(room - 294.0, cv.h - 32.0, 294.0, 32.0) };
         // A click outside the shop closes it, unless it was meant for a button.
-        if self.shop && ptr.pressed && ptr.x < room && !on_purse && !on_stage && (self.compact || !self.over(sx, sy, SHOP_W, SHOP_H)) {
-            self.shop = false;
+        if (self.shop || self.book) && ptr.pressed && ptr.x < room && !on_purse && !on_stage && (self.compact || !self.over(sx, sy, SHOP_W, SHOP_H)) {
+            (self.shop, self.book) = (false, false);
             self.ptr.pressed = false;
         }
         let ptr = self.ptr;
-        let on_globe = ptr.x < room && !on_card && !self.shop && !on_purse && !on_tools && !on_stage;
-        if ptr.wheel != 0.0 && ptr.x < room && !self.shop && self.wheel_rest <= 0.0 {
+        let on_globe = ptr.x < room && !on_card && !self.shop && !self.book && !on_purse && !on_tools && !on_stage;
+        if ptr.wheel != 0.0 && ptr.x < room && !self.shop && !self.book && self.wheel_rest <= 0.0 {
             self.zoom_by(if ptr.wheel > 0.0 { 1 } else { -1 }, off);
             self.wheel_rest = 0.12;
         }
@@ -1012,6 +1038,8 @@ impl App {
             // All drawn already.
         } else if self.shop {
             self.shop_window(cv, sx, sy);
+        } else if self.book {
+            self.book_window(cv, sx, sy);
         } else if !self.bare {
             self.header(cv);
             ring = self.card(cv, room);
@@ -1179,13 +1207,14 @@ impl App {
     /// Pearls in hand, and the way into the shop.
     fn purse(&mut self, cv: &mut Canvas, room: f32) {
         let (x, y) = (room - 46.0, 8.0);
-        let wide = if self.shop { 46.0 } else { 106.0 };
+        let wide = if self.shop || self.book { 46.0 } else { 106.0 };
         cv.sheet(x + 42.0 - wide, y, wide, 41.5, 0.975);
         let y = y + 4.0;
         let placing = self.placing.is_some() || self.treat.is_some();
         let label = if self.treat.is_some() { "Done" } else if placing { "Cancel" } else if self.shop { "Close" } else { "Shop" };
         if self.button(cv, x, y, 38.0, label, self.shop || placing, Some("Spend pearls on animals, decorations and better gear.")) {
             self.shop = !self.shop && !placing;
+            self.book = false;
             // An empty pond is the likeliest reason to come.
             if self.sim.krill.is_empty() {
                 self.tab = Tab::Animals;
@@ -1199,12 +1228,12 @@ impl App {
         if self.button(cv, x, y + 18.5, 38.0, if building { "Done" } else { "Build" }, building, Some("Shape the land, or remove stones, plants and decorations.")) {
             self.tool = if building { None } else { Some(Tool::Ground(Brush::Raise)) };
             self.treat = None;
-            self.shop = false;
+            (self.shop, self.book) = (false, false);
             self.placing = None;
             self.watch = None;
         }
         // The shop shows its own count.
-        if !self.shop {
+        if !self.shop && !self.book {
             let n = format!("{:.0}", self.pearls.floor());
             cv.text(&n, x - 43.0, y + 4.6, 11.0, TEXT, Align::Left);
             Self::pearl(cv, x - 51.0, y + 8.4, 4.0);
@@ -1687,7 +1716,13 @@ impl App {
     /// Zoom and sound, in the empty corner below the globe.
     fn stage_buttons(&mut self, cv: &mut Canvas, room: f32) {
         let (x, y) = (room - 204.0, cv.h - 27.0);
-        cv.sheet(x - 44.0, y - 4.0, 244.0, 23.0, 0.975);
+        cv.sheet(x - 87.0, y - 4.0, 287.0, 23.0, 0.975);
+        if self.button(cv, x - 83.0, y, 40.0, "Guide", self.book, Some("Your field guide to everything that lives here. G opens it too.")) {
+            self.toggle_book();
+        }
+        if self.fresh.is_some() {
+            cv.dot(x - 44.5, y + 1.5, 2.4, LEAF);
+        }
         for (dx, way, hint) in [(-40.0, -1.0f32, "Turn the globe. You can drag it too."), (-20.0, 1.0, "Turn the globe. You can drag it too.")] {
             if self.button(cv, x + dx, y, 17.0, "", false, Some(hint)) {
                 self.turn(way * std::f32::consts::FRAC_PI_4);
@@ -1944,7 +1979,8 @@ impl App {
                 let refund: f64 = self.scene.land.trinkets.iter().map(|t| t.item.info().price).sum();
                 let (pearls, gear) = (self.pearls + refund, self.sim.gear);
                 let (compact, page, lift) = (self.compact, self.page, self.lift);
-                *self = App { sound, pearls, compact, page, lift, taken: lift, ..App::new(seed) };
+                let (found, folio) = (self.found, self.folio);
+                *self = App { found, folio, sound, pearls, compact, page, lift, taken: lift, ..App::new(seed) };
                 self.sim.gear = gear;
                 self.set_speed(speed);
                 self.changed = true;
@@ -2342,7 +2378,8 @@ mod tests {
             assert!(eggs > app.sim.eggs(kind) && app.sim.krill.len() + app.sim.bugs.len() > n, "{kind:?} {eggs}");
         }
         assert!(app.sim.krill.iter().all(|k| k.placed) && app.sim.bugs.iter().all(|b| b.placed));
-        // Give honey from a card.
+        // Give honey from a card. Nothing here is new to the guide.
+        app.found = Found { pages: !0, rare: !0 };
         app.pearls = 30.0;
         assert!(app.inspect_any("Krill"));
         let Subject::Krill(id) = app.watch.as_ref().unwrap().who else { panic!() };

@@ -4,6 +4,7 @@ mod canvas;
 mod coats;
 mod genes;
 mod gfx;
+mod guide;
 mod land;
 mod models;
 mod nest;
@@ -140,6 +141,9 @@ impl Screen {
         let gl = unsafe { mq::get_internal_gl() };
         self.gfx.draw(gl.quad_context, &app.scene.land, &app.scene.burrows, &frame, (pw, ph), self.pace.detail);
         self.gfx.shapes(gl.quad_context, (pw, ph), &self.cv.shapes(k));
+        if let Some(p) = &app.portrait {
+            self.gfx.portrait(gl.quad_context, (pw, ph), k, p);
+        }
         self.cv.write(&self.plain, &self.bold, k, dpi);
     }
 }
@@ -236,6 +240,9 @@ async fn run() {
             }
             app.close_card();
         }
+        if mq::is_key_pressed(mq::KeyCode::G) {
+            app.toggle_book();
+        }
         if mq::is_key_pressed(mq::KeyCode::V) {
             app.toggle_ride();
         }
@@ -249,7 +256,11 @@ async fn run() {
             app.toggle_sound();
         }
         for (key, dx, dy) in [(mq::KeyCode::Left, -1.0, 0.0), (mq::KeyCode::Right, 1.0, 0.0), (mq::KeyCode::Up, 0.0, -1.0), (mq::KeyCode::Down, 0.0, 1.0)] {
-            if mq::is_key_down(key) {
+            if app.book {
+                if mq::is_key_pressed(key) {
+                    app.leaf_through(if dx + dy > 0.0 { 1 } else { guide::PAGES.len() - 1 });
+                }
+            } else if mq::is_key_down(key) {
                 let d = 260.0 * mq::get_frame_time().min(0.1);
                 app.arrows(dx * d, dy * d);
             }
@@ -374,6 +385,12 @@ async fn shot(mut screen: Screen, path: &str) {
             "supplies" => ui::Tab::Supplies,
             _ => ui::Tab::Decor,
         };
+    }
+    if let Some(page) = arg("--guide") {
+        app.found.pages = if std::env::args().any(|a| a == "--unknown") { 0x1234_5678 } else { (1 << guide::PAGES.len()) - 1 };
+        app.toggle_book();
+        app.spread = page != "list";
+        app.folio = page.parse().unwrap_or(0);
     }
     if let Some(what) = arg("--pick") {
         assert!(app.inspect_any(&what), "no {what} in sight");

@@ -1,5 +1,6 @@
 //! Builds every model from code. Positions are in globe radii, y up.
 
+use crate::guide::Who;
 use crate::land::{noise, Land, GLASS};
 use crate::species;
 use crate::sim::Rng;
@@ -362,18 +363,7 @@ pub fn props(land: &Land) -> Mesh {
         let r = rng.range(0.016, 0.038);
         let root = vec3(q.x, land.base(q) - r * 0.25, q.y);
         let part = Part::new(root, MOSS, rank, PLAIN);
-        let (low, high) = (rgb(0x3f6b45), rgb([0x86a257, 0x6f9453, 0x98a65a][cushions % 3]));
-        let seed = cushions as f32;
-        m.surface(
-            12,
-            6,
-            part,
-            |u, v| {
-                let d = dir(u, v * 0.56);
-                (d * vec3(r, r * 0.72, r) * (0.9 + 0.2 * noise(d.x * 3.0 + seed, d.z * 3.0 + 7.0)), Vec3::ZERO)
-            },
-            |_, v, _| high.lerp(low, (v * 1.5).min(1.0)),
-        );
+        m.cushion(cushions, r, part);
         m.unless(land.covered(q), mark);
     }
     for (k, &q) in land.shrooms.iter().enumerate() {
@@ -384,24 +374,78 @@ pub fn props(land: &Land) -> Mesh {
             let size = [0.050, 0.034, 0.024][n] * rng.range(0.85, 1.15);
             let q = q + vec2(a.cos(), a.sin()) * [0.0, 0.030, 0.036][n];
             let part = Part::new(vec3(q.x, land.base(q) - 0.003, q.y), SHROOM, rank, PLAIN);
-            let lean = vec3(a.sin(), 0.0, a.cos()) * size * 0.18;
-            m.tube(8, 4, part, |v| vec3(0.0, size * v, 0.0) + lean * v * v, |v| size * (0.20 - 0.07 * v), |_, _, _| rgb(0xf6e9d2));
-            let cap = [rgb(0xb83238), rgb(0x3f8fc8), rgb(0xe9dcc2)][k % 3];
-            m.surface(
-                14,
-                8,
-                part,
-                |u, v| {
-                    let d = dir(u, v);
-                    let under = if d.y < 0.0 { 0.18 } else { 0.72 };
-                    (lean + vec3(0.0, size * 0.92, 0.0) + d * vec3(size * 0.62, size * under, size * 0.62), lean + vec3(0.0, size * 0.92, 0.0))
-                },
-                // Fine lines run down to the rim.
-                |u, v, n| if n.y < -0.1 { rgb(0xf6ecdc) } else { cap.lerp(Vec3::ONE, if (u * 14.0).fract() < 0.3 { v * 0.35 } else { v * 0.12 }) },
-            );
+            m.toadstool(k, size, a, part);
         }
         m.unless(hidden, mark);
     }
+    m
+}
+
+impl Mesh {
+    fn toadstool(&mut self, k: usize, size: f32, a: f32, part: Part) {
+        let lean = vec3(a.sin(), 0.0, a.cos()) * size * 0.18;
+        self.tube(8, 4, part, |v| vec3(0.0, size * v, 0.0) + lean * v * v, |v| size * (0.20 - 0.07 * v), |_, _, _| rgb(0xf6e9d2));
+        let cap = [rgb(0xb83238), rgb(0x3f8fc8), rgb(0xe9dcc2)][k % 3];
+        self.surface(
+            14,
+            8,
+            part,
+            |u, v| {
+                let d = dir(u, v);
+                let under = if d.y < 0.0 { 0.18 } else { 0.72 };
+                (lean + vec3(0.0, size * 0.92, 0.0) + d * vec3(size * 0.62, size * under, size * 0.62), lean + vec3(0.0, size * 0.92, 0.0))
+            },
+            // Fine lines run down to the rim.
+            |u, v, n| if n.y < -0.1 { rgb(0xf6ecdc) } else { cap.lerp(Vec3::ONE, if (u * 14.0).fract() < 0.3 { v * 0.35 } else { v * 0.12 }) },
+        );
+    }
+    fn cushion(&mut self, cushions: usize, r: f32, part: Part) {
+        let (low, high) = (rgb(0x3f6b45), rgb([0x86a257, 0x6f9453, 0x98a65a][cushions % 3]));
+        let seed = cushions as f32;
+        self.surface(
+            12,
+            6,
+            part,
+            |u, v| {
+                let d = dir(u, v * 0.56);
+                (d * vec3(r, r * 0.72, r) * (0.9 + 0.2 * noise(d.x * 3.0 + seed, d.z * 3.0 + 7.0)), Vec3::ZERO)
+            },
+            |_, v, _| high.lerp(low, (v * 1.5).min(1.0)),
+        );
+    }
+}
+
+/// One plant on its own, at its best, for a page of the guide.
+pub fn portrait(who: Who) -> Mesh {
+    use species::Form::*;
+    let mut m = Mesh::default();
+    let mut rng = Rng::new(9);
+    let part = Part { params: [FERN, 0.0, 0.003, 0.0], ..Part::new(Vec3::ZERO, FERN, 0.0, PLAIN) };
+    let round = |i: usize, r: f32| vec3((i as f32 * 2.1).cos() * r, 0.0, (i as f32 * 2.1).sin() * r);
+    match who {
+        Who::Moss => (0..7).for_each(|i| {
+            let r = [0.036, 0.030, 0.026][i % 3];
+            m.cushion(i, r, Part { root: round(i, if i == 0 { 0.0 } else { 0.042 + 0.004 * i as f32 }), ..part });
+        }),
+        Who::Shroom(k) => (0..3).for_each(|n| {
+            let a = k as f32 * 2.1 + n as f32 * 2.3;
+            m.toadstool(k, [0.050, 0.034, 0.024][n], a, Part { root: vec3(a.cos(), 0.0, a.sin()) * [0.0, 0.034, 0.038][n], ..part });
+        }),
+        Who::Plant(f @ (TreeFern | Wattle | GrassTree | Gum)) => m.tree(f, Vec3::ZERO, 0.0, 0.95, 3),
+        Who::Plant(f @ (Fern | Cunjevoi | KoalaFern | Heath | Pitcher | KangarooPaw)) => m.bank_plant(f, Vec3::ZERO, 0.0, 1.0, 2, &mut rng),
+        Who::Plant(f @ (Stem | Ribbon | Milfoil | Reed)) => (0..if f == Reed { 1 } else { 3 }).for_each(|i| m.pond_plant(f, round(i, 0.035), 0.0, 0.62 - 0.09 * i as f32, i, &mut rng)),
+        Who::Plant(Lily) => {
+            m.pond_plant(Lily, Vec3::ZERO, 0.0, 0.9, 1, &mut rng);
+            // Float the pads at the top of a shortened stem.
+            for v in &mut m.v {
+                if v.params[0] == LILY { v.pos[1] += 0.11 } else { v.pos[1] *= 0.11 / (0.40 * 0.9 * 1.3) }
+            }
+        }
+        Who::Plant(f) => (0..3).for_each(|i| m.blossom(f, [0.066, 0.052, 0.042][i], i as f32 * 2.2, Part { root: round(i, 0.026), finish: LEAFY, ..part })),
+        Who::Animal(_) => (),
+    }
+    // Everything stands fully grown, whatever the tank is like.
+    m.v.iter_mut().for_each(|v| v.params[0] = FERN);
     m
 }
 

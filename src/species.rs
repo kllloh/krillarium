@@ -34,7 +34,7 @@ pub enum Form {
 }
 impl Form {
     /// Its everyday name and its Latin one.
-    pub fn names(self) -> (&'static str, &'static str) {
+    pub const fn names(self) -> (&'static str, &'static str) {
         match self {
             Form::Fern => ("Fishbone water fern", "Blechnum nudum"),
             Form::Cunjevoi => ("Cunjevoi lily", "Alocasia brisbanensis"),

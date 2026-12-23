@@ -47,6 +47,15 @@ Choose a curio, then click a spot for it, on land or under water. It snaps to th
 
 The **Animals** page restocks the globe: 5 krill for 10 pearls, or 3 beetles, 3 fireflies or 6 ants for 8. The same weight of dead matter goes out as they come in, so the totals still hold. If the pond falls silent, buying krill can start it again.
 
+### The field guide
+
+Press **Guide** (or `G`) for a book with a page for each of the 34 kinds of animal, plant and fungus. A page is only a shape and a clue until you find its owner: click it in the globe, or see through its eyes. Then it shows a live picture, where the species lives in Australia, and something about it.
+
+- A new page earns 5 pearls, and a full chapter earns 30.
+- Every animal has one rare form, such as a striped gold stag beetle. Finding it earns 25 pearls, and the guide tells you when one is in your globe.
+- **Show me one** turns the globe to a kind you have already found.
+- Many tanks lack a plant or two. The guide is yours, so it stays with you when you start a new tank.
+
 ### Personality, mood and treats
 
 Every animal has a nature for life: bold, shy, greedy, lazy, playful, grumpy, gentle or curious. It sets how fast the animal moves, how it takes to a tap on the glass, and which treat it loves. Mood rises and falls with food, health and comfort. Hearts mean joy and a rain cloud means misery. Happy animals are livelier and breed sooner, and a cheerful globe earns up to 4 more pearls a day.
@@ -134,7 +143,7 @@ No two look quite alike. Each has its own size, build, colour and markings, such
 
 ## Controls
 
-On a phone or tablet, tap **Care** for the sliders, **Life** for eggs, readings and the graph, **Shop**, **Build** or **POV**. The globe moves over so you can still see it. Drag to turn it, pinch to zoom, and tap anything to open its card. It works upright and on its side. The button with four corners fills the screen. iPhones do not let a page do that, so there tap Share, then **Add to Home Screen**, and open it from the new icon; that copy keeps its own tank.
+On a phone or tablet, tap **Care** for the sliders, **Life** for eggs, readings and the graph, **Shop**, **Build**, the field **Guide** or **POV**. The globe moves over so you can still see it. Drag to turn it, pinch to zoom, and tap anything to open its card. It works upright and on its side. The button with four corners fills the screen. iPhones do not let a page do that, so there tap Share, then **Add to Home Screen**, and open it from the new icon; that copy keeps its own tank.
 
 
 | Control | What it does |
@@ -160,10 +169,11 @@ Tap bare glass or open water to startle whatever is near. Hover over any control
 | Drag, arrow keys when zoomed in | Look around |
 | `0` | See the whole globe |
 | `Space`, `1` `2` `3` | Pause and speed |
-| `Esc` | Close a card, the shop or the tools, or show the panels again |
+| `Esc` | Close a card, the guide, the shop or the tools, or show the panels again |
 | `M` | Sound on or off |
 | `V`, **POV** | See the globe through an animal's eyes, or come back |
 | `N` | While doing so, move on to another kind of animal |
+| `G`, **Guide** | Open the field guide, or close it; the arrow keys turn its pages |
 | `H`, **Hide** | Hide everything but the globe, or bring it back |
 | `F` | Full screen |
 
@@ -216,6 +226,8 @@ If a computer cannot keep up, the game lowers the resolution of the picture, but
 | `src/nest.rs` | The plan of the ants' nest |
 | `src/pov.rs` | The camera that rides on an animal |
 | `src/pocket.rs` | The layout for phones and tablets |
+| `src/guide.rs` | The pages of the field guide, and what counts as a find |
+| `src/book.rs` | The field guide on screen |
 | `src/coats.rs` | How each animal differs from the next |
 | `src/canvas.rs` | Panel shapes, colours and lettering |
 | `src/save.rs`, `docs/save.js` | Where the saved tank is kept |

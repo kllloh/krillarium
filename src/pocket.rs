@@ -57,7 +57,7 @@ impl App {
         self.covers.iter().any(|r| self.over(r[0], r[1], r[2], r[3]))
     }
     /// A sheet that takes presses meant for the globe.
-    fn cover(&mut self, cv: &mut Canvas, x: f32, y: f32, w: f32, h: f32) {
+    pub(super) fn cover(&mut self, cv: &mut Canvas, x: f32, y: f32, w: f32, h: f32) {
         cv.sheet(x, y, w, h, 0.975);
         self.covers.push([x - 2.0, y - 2.0, w + 4.0, h + 4.0]);
     }
@@ -86,6 +86,8 @@ impl App {
         let mut ring = None;
         if self.shop {
             self.pocket_shop(cv);
+        } else if self.book {
+            self.pocket_book(cv, Self::spread_out(cv));
         } else if self.watch.is_some() {
             ring = self.pocket_card(cv);
         } else if self.tool.is_some() {
@@ -97,7 +99,7 @@ impl App {
                 None => (),
             }
         }
-        if !self.shop {
+        if !self.shop && !self.book {
             self.pocket_words(cv);
         }
         ring
@@ -107,12 +109,13 @@ impl App {
     fn status(&mut self, cv: &mut Canvas) {
         let upright = Self::upright(cv);
         // On its side, the shop needs the room at the top.
-        if upright || !self.shop {
+        let shut = self.shop || self.book;
+        if upright || !shut {
             self.day_card(cv);
         }
         let wide = if self.full.is_some() { 97.0 } else { 78.0 };
-        let (x, y) = if upright { (cv.w - 6.0 - wide, 6.0) } else { (6.0, 171.0) };
-        if self.shop && !upright {
+        let (x, y) = if upright { (cv.w - 6.0 - wide, 6.0) } else { (6.0, 178.0) };
+        if shut && !upright {
             self.cover(cv, x, y, 42.0, 29.0);
         } else {
             self.cover(cv, x, y, wide, 29.0);
@@ -155,20 +158,25 @@ impl App {
     /// Along the bottom of an upright screen, or down the left of a wide one.
     fn bar_of_buttons(&mut self, cv: &mut Canvas) {
         let upright = Self::upright(cv);
-        let (x, y) = if upright { ((cv.w - WIDE) / 2.0, cv.h - BAR) } else { (6.0, 42.0) };
+        let (x, y) = if upright { ((cv.w - WIDE) / 2.0, cv.h - BAR) } else { (6.0, 38.0) };
         if upright {
             self.cover(cv, x, y, WIDE, 28.0);
         } else {
-            self.cover(cv, x, y, 42.0, 124.0);
+            self.cover(cv, x, y, 42.0, 137.0);
         }
         let holding = self.placing.is_some() || self.treat.is_some();
-        let names = ["Care", "Life", if holding { "Cancel" } else { "Shop" }, "Build", "POV"];
-        let open = [self.page == Some(Page::Care), self.page == Some(Page::Life), self.shop || holding, self.tool.is_some(), false];
-        let clear = !self.shop && self.tool.is_none() && self.watch.is_none();
+        let names = ["Care", "Life", if holding { "Cancel" } else { "Shop" }, "Build", "Guide", "POV"];
+        let open = [self.page == Some(Page::Care), self.page == Some(Page::Life), self.shop || holding, self.tool.is_some(), self.book, false];
+        let clear = !self.shop && !self.book && self.tool.is_none() && self.watch.is_none();
         for (i, name) in names.into_iter().enumerate() {
             let on = open[i] && (clear || i > 1);
-            let (bx, by) = if upright { (x + 4.0 + i as f32 * 36.4, y + 4.0) } else { (x + 4.0, y + 4.0 + i as f32 * 24.0) };
-            if !self.button(cv, bx, by, 34.4, name, on, None) {
+            let (bx, by) = if upright { (x + 3.0 + i as f32 * 30.5, y + 4.0) } else { (x + 4.0, y + 3.5 + i as f32 * 22.0) };
+            let wide = if upright { 29.5 } else { 34.0 };
+            let hit = self.button(cv, bx, by, wide, name, on, None);
+            if i == 4 && self.fresh.is_some() {
+                cv.dot(bx + wide - 2.0, by + 2.0, 2.4, LEAF);
+            }
+            if !hit {
                 continue;
             }
             self.ptr.pressed = false;
@@ -184,7 +192,8 @@ impl App {
                     }
                 }
                 3 if !on => self.tool = Some(Tool::Ground(Brush::Raise)),
-                4 => {
+                4 if !on => self.toggle_book(),
+                5 => {
                     self.page = page;
                     self.toggle_ride();
                 }
@@ -296,10 +305,13 @@ impl App {
         }
     }
 
+    /// The most room a window can have.
+    fn spread_out(cv: &Canvas) -> [f32; 4] {
+        if Self::upright(cv) { [(cv.w - WIDE.max((cv.w - 12.0).min(364.0))) / 2.0, 40.0, WIDE.max((cv.w - 12.0).min(364.0)), cv.h - BAR - 46.0] } else { [54.0, 6.0, cv.w - 60.0, cv.h - 12.0] }
+    }
     /// The shop as a list, a page at a time.
     fn pocket_shop(&mut self, cv: &mut Canvas) {
-        let upright = Self::upright(cv);
-        let [x, y, w, h] = if upright { [(cv.w - WIDE.max((cv.w - 12.0).min(364.0))) / 2.0, 40.0, WIDE.max((cv.w - 12.0).min(364.0)), cv.h - BAR - 46.0] } else { [54.0, 6.0, cv.w - 60.0, cv.h - 12.0] };
+        let [x, y, w, h] = Self::spread_out(cv);
         self.cover(cv, x, y, w, h);
         let tabs = [(Tab::Decor, "Curios", 45.0), (Tab::Supplies, "Supplies", 52.0), (Tab::Animals, "Animals", 49.0)];
         let mut tx = x + 8.0;
@@ -480,6 +492,28 @@ mod tests {
                 assert!(spill.is_none(), "{css:?} after {step}: {spill:?}");
             }
             assert!(app.tool.is_none() && !app.shop);
+            // Every page of the guide, found or not.
+            tap(&mut app, &mut cv, "Guide");
+            for step in ["Canopy", "Middle", "Ground", "Pond", "Animals"] {
+                tap(&mut app, &mut cv, step);
+                assert!(cv.outside().is_none(), "{css:?} after {step}: {:?}", cv.outside());
+            }
+            app.spread = true;
+            for pages in [0, (1 << 34) - 1] {
+                app.found.pages = pages;
+                for folio in 0..34 {
+                    app.folio = folio;
+                    cv.clear(cv.w, cv.h);
+                    app.draw(&mut cv, Pointer { x: -9.0, y: -9.0, ..Default::default() }, 2.0);
+                    assert!(cv.outside().is_none(), "{css:?}, page {folio}: {:?}", cv.outside());
+                    // The words stop above the button.
+                    if let Some((_, y)) = cv.find("Show me one") {
+                        assert!(cv.lowest_above(y) < y - TALL / 2.0, "{css:?}, page {folio}");
+                    }
+                }
+            }
+            tap(&mut app, &mut cv, "Guide");
+            assert!(!app.book);
             for title in ["Krill", "Ant", "Fern", "Mushroom"] {
                 if app.inspect_any(title) {
                     settle(&mut app, &mut cv);
