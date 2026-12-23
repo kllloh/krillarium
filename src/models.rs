@@ -386,7 +386,7 @@ pub fn props(land: &Land) -> Mesh {
             let part = Part::new(vec3(q.x, land.base(q) - 0.003, q.y), SHROOM, rank, PLAIN);
             let lean = vec3(a.sin(), 0.0, a.cos()) * size * 0.18;
             m.tube(8, 4, part, |v| vec3(0.0, size * v, 0.0) + lean * v * v, |v| size * (0.20 - 0.07 * v), |_, _, _| rgb(0xf6e9d2));
-            let cap = [rgb(0xb4483a), rgb(0xc08a42), rgb(0x9a6a4a)][k % 3];
+            let cap = [rgb(0xb83238), rgb(0x3f8fc8), rgb(0xe9dcc2)][k % 3];
             m.surface(
                 14,
                 8,
@@ -396,10 +396,8 @@ pub fn props(land: &Land) -> Mesh {
                     let under = if d.y < 0.0 { 0.18 } else { 0.72 };
                     (lean + vec3(0.0, size * 0.92, 0.0) + d * vec3(size * 0.62, size * under, size * 0.62), lean + vec3(0.0, size * 0.92, 0.0))
                 },
-                |u, v, n| {
-                    let spot = ((u * 5.0).fract() - 0.5).hypot((v * 6.0).fract() - 0.5) < 0.24 && v < 0.42;
-                    if n.y < -0.1 || spot { rgb(0xfff3de) } else { cap }
-                },
+                // Fine lines run down to the rim.
+                |u, v, n| if n.y < -0.1 { rgb(0xf6ecdc) } else { cap.lerp(Vec3::ONE, if (u * 14.0).fract() < 0.3 { v * 0.35 } else { v * 0.12 }) },
             );
         }
         m.unless(hidden, mark);
@@ -408,16 +406,24 @@ pub fn props(land: &Land) -> Mesh {
 }
 
 /// Everything thin: ferns, waterweed, grass, flowers and fallen leaves.
-/// Split in three, since one mesh can only hold 65,535 vertices.
-pub fn flora(land: &Land) -> [Mesh; 3] {
+/// Split up, since one mesh can only hold 65,535 vertices.
+pub fn flora(land: &Land) -> [Mesh; 4] {
+    let mut trees = Mesh::default();
     let mut m = Mesh::default();
     let mut rng = Rng::new(land.seed ^ 0x3131);
     for (k, &(q, size)) in land.ferns.iter().enumerate() {
         let mark = m.mark();
         let root = vec3(q.x, land.base(q), q.y);
         let rank = (k as f32 * 0.618).fract();
-        m.bank_plant(species::bank(q), root, rank, size, k, &mut rng);
-        m.unless(land.covered(q), mark);
+        let (form, small) = species::bank(q, size);
+        if size > species::TREE {
+            let mark = trees.mark();
+            trees.tree(form, root, rank, small, k);
+            trees.unless(land.covered(q), mark);
+        } else {
+            m.bank_plant(form, root, rank, size, k, &mut rng);
+            m.unless(land.covered(q), mark);
+        }
     }
     let ferns = std::mem::take(&mut m);
     let n = land.weeds.len() as f32;
@@ -466,7 +472,7 @@ pub fn flora(land: &Land) -> [Mesh; 3] {
         m.blossom(species::flower(q), h, a, part);
         m.unless(land.covered(q), mark);
     }
-    [ferns, weeds, m]
+    [ferns, weeds, m, trees]
 }
 
 impl Mesh {
@@ -645,6 +651,20 @@ pub fn beetle() -> Mesh {
         |u, v, n| if n.y < 0.0 { dark } else { green.lerp(gold, 0.25 + 0.4 * noise(u * 8.0, v * 8.0)) * 0.88 },
     );
     m.ball(vec3(0.375, 0.125, 0.0), vec3(0.085, 0.070, 0.105), 12, part(PLAIN), dark);
+    // Some have a horn, some have antlers. The shader folds away the rest.
+    let first = m.v.len();
+    m.tube(8, 10, part(PLAIN), |v| vec3(0.40 + 0.17 * v, 0.165 + 0.25 * v - 0.10 * v * v, 0.0), |v| 0.034 * (1.05 - v).powf(0.7), |_, v, _| dark.lerp(gold, v * 0.4));
+    for v in &mut m.v[first..] {
+        v.params = [1.0, 0.0, 0.0, 0.0];
+    }
+    let first = m.v.len();
+    for z in [-1.0, 1.0f32] {
+        m.tube(6, 12, part(PLAIN), |v| vec3(0.42 + 0.24 * v, 0.115 + 0.06 * v, z * (0.050 + 0.115 * (v * PI * 0.8).sin())), |v| 0.024 * (1.06 - v).powf(0.6), |_, _, _| dark);
+        m.tube(5, 4, part(PLAIN), |v| vec3(0.56 + 0.02 * v, 0.150, z * (0.155 - 0.07 * v)), |v| 0.013 * (1.05 - v), |_, _, _| dark);
+    }
+    for v in &mut m.v[first..] {
+        v.params = [2.0, 0.0, 0.0, 0.0];
+    }
     for z in [-1.0, 1.0f32] {
         m.tube(5, 4, part(PLAIN), |v| vec3(0.43 + 0.055 * v, 0.105, z * (0.045 - 0.03 * v * v)), |v| 0.016 * (1.1 - v), |_, _, _| dark);
         m.ball(vec3(0.395, 0.150, z * 0.078), Vec3::splat(0.026), 8, part(SMOOTH), rgb(0x120f0c));
@@ -831,8 +851,8 @@ mod tests {
     fn models_are_sound() {
         for seed in 0..6 {
             let l = Land::new(seed);
-            let [ferns, weeds, ground] = flora(&l);
-            for (name, m) in [("land", land(&l)), ("water", water(&l)), ("props", props(&l)), ("ferns", ferns), ("weeds", weeds), ("ground", ground), ("fittings", fittings()), ("krill", krill()), ("beetle", beetle()), ("firefly", firefly())] {
+            let [ferns, weeds, ground, trees] = flora(&l);
+            for (name, m) in [("land", land(&l)), ("water", water(&l)), ("props", props(&l)), ("ferns", ferns), ("trees", trees), ("ant", ant()), ("weeds", weeds), ("ground", ground), ("fittings", fittings()), ("krill", krill()), ("beetle", beetle()), ("firefly", firefly())] {
                 if seed == 0 {
                     println!("{name}: {} vertices, {} triangles", m.v.len(), m.i.len() / 3);
                 }

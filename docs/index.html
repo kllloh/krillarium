@@ -2,12 +2,20 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<meta name="apple-mobile-web-app-title" content="Krillarium">
+<meta name="theme-color" content="#ebefef">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
 <title>Krillarium</title>
 <meta name="description" content="A sealed globe of tiny krill, insects and plants. Keep it in balance.">
 <style>
-  html, body { margin: 0; height: 100%; overflow: hidden; background: #ebefef; }
-  canvas { position: absolute; inset: 0; width: 100%; height: 100%; outline: none; touch-action: none; }
+  html, body { margin: 0; height: 100%; overflow: hidden; overscroll-behavior: none; background: #ebefef; }
+  /* Clear of notches and the bar that phones draw along the bottom. */
+  canvas { position: fixed; left: env(safe-area-inset-left, 0px); top: env(safe-area-inset-top, 0px); width: calc(100% - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px)); height: calc(100% - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px)); -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; outline: none; touch-action: none; }
 </style>
 </head>
 <body>
@@ -15,7 +23,7 @@
 <script src="gl.js?v=2"></script>
 <script src="audio.js"></script>
 <script src="depth.js"></script>
-<script src="save.js"></script>
-<script>load("krillarium.wasm?v=74110ca5");</script>
+<script src="save.js?v=4"></script>
+<script>load("krillarium.wasm?v=312beb40");</script>
 </body>
 </html>

@@ -8,7 +8,8 @@ use crate::gfx::{Creature, Eye, Frame, Look, Spark, RIGHT as AHEAD};
 use crate::nest::{to_creature, Nest, Use, EDGES};
 use crate::land::{noise, smooth, to_globe, Land, C, CZ, R, RZ, SPAN, Stone};
 use crate::shop::{Item, Trinket};
-use crate::genes::Genes;
+use crate::coats::{coat, Coat};
+use crate::genes::{Genes, Kind};
 use crate::sim::{Bug, BugKind, Errand, Krill, Rng, Sim};
 use crate::species::{self, Form};
 use crate::stats::Subject;
@@ -211,7 +212,7 @@ impl Scene {
         let [fern, weed, weeds_shown, moss, flowers, shrooms] = self.grown;
         let l = &self.land;
         match s {
-            Subject::Fern(i) => fern * l.ferns[i].1 / 1.3,
+            Subject::Fern(i) => fern * species::bank(l.ferns[i].0, l.ferns[i].1).1 / 1.3,
             Subject::Weed(i) => {
                 let rank = (i as f32 + 1.0) / l.weeds.len() as f32;
                 weed * smooth(rank - 0.06, rank, weeds_shown) * l.weeds[i].1 / 1.2
@@ -256,11 +257,12 @@ impl Scene {
                 (p - d, p + d, if b.kind == BugKind::Ant { 0.018 } else { 0.034 })
             }
             Subject::Fern(i) => {
-                let (q, form) = (l.ferns[i].0, species::bank(l.ferns[i].0));
+                let (q, form) = (l.ferns[i].0, species::bank(l.ferns[i].0, l.ferns[i].1).0);
                 let tall = form.tall() * grown;
                 match form {
                     Form::Fern => (root(q) + Vec3::Y * 0.11 * grown, root(q) + Vec3::Y * 0.11 * grown, 0.19 * grown),
-                    Form::Foxglove | Form::Horsetail => (root(q), root(q) + Vec3::Y * tall, 0.05),
+                    Form::TreeFern | Form::Wattle | Form::GrassTree | Form::Gum => (root(q) + Vec3::Y * tall * 0.2, root(q) + Vec3::Y * tall * 0.85, 0.09 * grown),
+                    Form::Heath | Form::KoalaFern => (root(q), root(q) + Vec3::Y * tall, 0.05),
                     _ => (root(q) + Vec3::Y * tall * 0.3, root(q) + Vec3::Y * tall * 0.6, 0.09 * grown.max(0.5)),
                 }
             }
@@ -1170,8 +1172,8 @@ impl Scene {
         }
         let mut ferns: Vec<_> = self.land.ferns.iter().filter(|f| !self.land.covered(f.0)).collect();
         // Only ferns have fronds to sit on.
-        if flies && ferns.iter().any(|f| species::bank(f.0) == Form::Fern) {
-            ferns.retain(|f| species::bank(f.0) == Form::Fern);
+        if flies && ferns.iter().any(|f| species::bank(f.0, f.1).0 == Form::Fern) {
+            ferns.retain(|f| species::bank(f.0, f.1).0 == Form::Fern);
         }
         if ferns.is_empty() {
             return b.pos;
@@ -1183,6 +1185,7 @@ impl Scene {
         } else {
             **ferns.iter().min_by(|a, b| a.0.distance_squared(here).total_cmp(&b.0.distance_squared(here))).unwrap()
         };
+        let size = species::bank(q, size).1;
         let a = own * 9.0;
         let frond = 0.205 * size * self.grown[0];
         let at = q + vec2(a.cos(), a.sin()) * if flies { frond * 0.5 } else { 0.05 + 0.03 * (own * 5.0).fract() };
@@ -1319,6 +1322,7 @@ impl Scene {
             let (turn, spin) = (self.rng.f() * TAU, self.rng.range(-1.8, 1.8));
             let n = (self.rng.f() * 3.0) as usize % 3;
             let (q, size) = self.land.ferns[(self.rng.f() * self.land.ferns.len() as f32) as usize % self.land.ferns.len()];
+            let size = species::bank(q, size).1;
             let at = vec3(q.x + self.rng.range(-0.1, 0.1), self.land.base(q) + 0.16 * size * self.grown[0], q.y + self.rng.range(-0.1, 0.1));
             if at.length() < 0.9 {
                 let color = tint([[0xd99aa0, 0xf3e3d6, 0xc97a6c], [0x8ba65a, 0xa8ab5e, 0x6b8f56]][kind][n], 1.0);
@@ -1472,7 +1476,8 @@ impl Scene {
             let size = krill_size(k);
             let nap = k.sleep.max(0.0);
             let p = to_globe(k.pos) + Vec3::Y * 0.005 * nap * (self.time * 1.1 + k.lifespan as f32 * 9.0).sin();
-            f.krill.push(Creature { pos: [p.x, p.y, p.z, size], dir: [d.x, d.y, d.z, k.phase], tint: [1.0 - smooth(0.2, 0.75, k.health as f32), 0.0, hue(&k.genes), self.lids(k.lifespan, nap)] });
+            let coat = look(Kind::Krill, k.lifespan);
+            f.krill.push(Creature { look: coat.packed(), pos: [p.x, p.y, p.z, size * coat.size], dir: [d.x, d.y, d.z, k.phase], tint: [1.0 - smooth(0.2, 0.75, k.health as f32), 0.0, hue(&k.genes), self.lids(k.lifespan, nap)] });
         }
         for (n, b) in sim.bugs.iter().enumerate().filter(|(_, b)| b.placed && self.rider != Some(b.lifespan)) {
             let d = self.facing.get(sim.krill.len() + n).map_or(AHEAD, |d| d.1);
@@ -1481,6 +1486,9 @@ impl Scene {
             let lids = self.lids(b.lifespan, nap);
             let mut grown = 0.7 + 0.3 * smooth(0.05, 0.22, (b.mass / b.kind.scale()) as f32);
             let mut p = p;
+            let coat = look(b.kind.kind(), b.lifespan);
+            grown *= coat.size;
+            let look = coat.packed();
             if let Some((i, gate, k)) = self.indoors(b) {
                 // It walks in through the gate and is lost to sight.
                 let q = gate.lerp(self.land.trinkets[i].at, 0.62);
@@ -1495,13 +1503,13 @@ impl Scene {
                 if pane || !b.errand.below {
                     // On a slope it leans with the ground.
                     let d = if pane { d } else { d - self.land.slope(vec2(p.x, p.z)) * d.dot(self.land.slope(vec2(p.x, p.z))) };
-                    f.ants.push(Creature { pos: [p.x, p.y, p.z, ant_size(b)], dir: [d.x, d.y, d.z, b.phase], tint: [1.0 - smooth(0.2, 0.75, b.health as f32), 4.0 + 0.45 * hue(&b.genes), b.errand.load as u8 as f32, lids] });
+                    f.ants.push(Creature { look, pos: [p.x, p.y, p.z, ant_size(b) * coat.size], dir: [d.x, d.y, d.z, b.phase], tint: [1.0 - smooth(0.2, 0.75, b.health as f32), 4.0 + 0.45 * hue(&b.genes), b.errand.load as u8 as f32, lids] });
                 }
             } else if b.kind == BugKind::Beetle {
-                f.beetles.push(Creature { pos: [p.x, p.y - 0.002, p.z, 0.062 * grown], dir: [d.x, 0.0, d.z, b.phase], tint: [0.0, 1.0, hue(&b.genes), lids] });
+                f.beetles.push(Creature { look, pos: [p.x, p.y - 0.002, p.z, 0.062 * grown], dir: [d.x, 0.0, d.z, b.phase], tint: [0.0, 1.0, hue(&b.genes), lids] });
             } else {
                 let on = lantern(b) * (0.15 + 0.85 * dark) * (1.0 - nap) * (0.55 + 0.6 * b.temper.mood as f32);
-                f.fireflies.push(Creature { pos: [p.x, p.y, p.z, 0.050 * grown], dir: [d.x, d.y * 0.4, d.z, b.phase], tint: [0.0, 2.5 + 0.45 * hue(&b.genes), on, lids] });
+                f.fireflies.push(Creature { look, pos: [p.x, p.y, p.z, 0.050 * grown], dir: [d.x, d.y * 0.4, d.z, b.phase], tint: [0.0, 2.5 + 0.45 * hue(&b.genes), on, lids] });
                 if on > 0.05 {
                     let at = p - d * 0.01;
                     f.sparks[2].push(Spark::new(Look::Glow, at, 0.10, [0.95, 0.95, 0.35, 0.80 * on * dark], 0.0, 1.0, 1.0));
@@ -1586,7 +1594,7 @@ impl Scene {
                     let p = nest.room(room);
                     let side = vec3(-p.z, 0.0, p.x).normalize();
                     let sway = 0.25 * (self.time * 0.6).sin();
-                    f.ants.push(Creature { pos: [p.x, p.y, p.z, 0.088], dir: [side.x, 0.06 * sway, side.z, self.time * 0.06], tint: [0.0, 4.0, 0.0, self.lids(7.3, 0.0)] });
+                    f.ants.push(Creature { look: [0x7a3b26 as f32, 1.0, 1.12, 0.0], pos: [p.x, p.y, p.z, 0.088], dir: [side.x, 0.06 * sway, side.z, self.time * 0.06], tint: [0.0, 4.0, 0.0, self.lids(7.3, 0.0)] });
                 }
                 _ => {}
             }
@@ -1735,6 +1743,9 @@ fn ant_size(b: &Bug) -> f32 {
 fn krill_size(k: &Krill) -> f32 {
     // Thrifty strains stay slighter.
     (0.048 + 0.085 * smooth(0.02, 0.34, k.mass as f32)) * (1.0 - 0.16 * k.genes.lean as f32)
+}
+fn look(kind: Kind, id: f64) -> Coat {
+    coat(kind, id).expect("only animals are drawn this way")
 }
 /// How lively an animal's temper makes it.
 fn spirited(t: &Temper, nature: Nature) -> f32 {

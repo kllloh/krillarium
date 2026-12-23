@@ -1,10 +1,10 @@
 # Krillarium
 
-A sealed globe of tiny krill, insects and plants, in a clean, modern look. Nothing goes in and nothing comes out. Keep it in balance, or watch it fall silent.
+A sealed globe of tiny krill, insects and plants, all of them Australian, in a clean, modern look. It plays on a computer, phone or tablet. Nothing goes in and nothing comes out. Keep it in balance, or watch it fall silent.
 
 **[Play in your browser](https://kllloh.github.io/krillarium/)**
 
-![A clear glass globe in a pale room: krill among pondweed and a shipwreck below, and ferns, foxgloves and a castle on the bank above](docs/screenshot.png)
+![A clear glass globe in a pale room: krill among pondweed and a shipwreck below, and a golden wattle, tree ferns and a castle on the bank above](docs/screenshot.png)
 
 ## How it works
 
@@ -111,9 +111,31 @@ Sodden soil floods the nest from the bottom up, and the ants move to higher room
 
 ### Plants
 
-The bank grows male fern, plantain lily, horsetail, foxglove, pitcher plant and aloe, with moss, fly agaric and five wild flowers between them. The pond has pondweed, eelgrass, hornwort, water lilies and bulrushes. Click one for its Latin name. In the sums they count as ferns, moss and waterweed.
+Every plant grows wild in Australia. On land they stand in three levels:
+
+| Level | What grows there |
+| --- | --- |
+| Canopy | Golden wattle, snow gum, grass tree, soft tree fern |
+| Middle | Fishbone water fern, cunjevoi lily, koala fern, common heath, Albany pitcher plant, red kangaroo paw |
+| Ground | Cushion moss, chamomile sunray, tall bluebell, Sturt's desert pea, native violet, billy buttons, mulla mulla, pigface, and three fungi: ruby bonnet, pixie's parasol and ghost fungus |
+
+The pond has giant waterlily, ribbonweed, blunt pondweed, red water-milfoil and cumbungi. Click one for its Latin name. In the sums the canopy and middle count as ferns, the ground as moss and the pond as waterweed.
+
+### Animals
+
+| Animal | Species |
+| --- | --- |
+| Krill | *Nyctiphanes australis*, which lives in the sea off southern Australia. This pond is kinder than life. |
+| Beetles | Christmas beetles, golden stag beetle, rhinoceros beetle and transverse ladybird |
+| Fireflies | Blue Mountains firefly, *Atyphella lychnus* |
+| Ants | Sugar ant, *Camponotus consobrinus* |
+
+No two look quite alike. Each has its own size, build, colour and markings, such as a banded coral krill or a two-tone honey sugar ant with a soldier's large head. An animal keeps its looks for life, and they make no difference to how well it does.
 
 ## Controls
+
+On a phone or tablet, tap **Care** for the sliders, **Life** for eggs, readings and the graph, **Shop**, **Build** or **POV**. The globe moves over so you can still see it. Drag to turn it, pinch to zoom, and tap anything to open its card. It works upright and on its side. The button with four corners fills the screen. iPhones do not let a page do that, so there tap Share, then **Add to Home Screen**, and open it from the new icon; that copy keeps its own tank.
+
 
 | Control | What it does |
 | --- | --- |
@@ -193,6 +215,8 @@ If a computer cannot keep up, the game lowers the resolution of the picture, but
 | `src/audio.rs` | The sound generator |
 | `src/nest.rs` | The plan of the ants' nest |
 | `src/pov.rs` | The camera that rides on an animal |
+| `src/pocket.rs` | The layout for phones and tablets |
+| `src/coats.rs` | How each animal differs from the next |
 | `src/canvas.rs` | Panel shapes, colours and lettering |
 | `src/save.rs`, `docs/save.js` | Where the saved tank is kept |
 | `src/ui.rs` | Panel, readings and messages |

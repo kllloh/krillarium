@@ -312,12 +312,29 @@ attribute vec4 in_color;
 attribute vec4 in_params; // along body, swing, flap, leg phase or height in the eye
 attribute vec4 i_pos;     // position, size
 attribute vec4 i_dir;     // heading, phase
+attribute vec4 i_look;    // colour in one number, markings, length, build
 attribute vec4 i_tint;    // paleness, kind, lantern (or heat strain), sleep (plus 2 while blinking)
-varying vec3 v_p; varying vec3 v_n; varying vec4 v_c; varying vec4 v_k; varying float v_e;
+varying vec3 v_p; varying vec3 v_n; varying vec4 v_c; varying vec4 v_k; varying vec4 v_o; varying vec4 v_l;
 void main() {
     vec3 o = in_pos;
     float s = in_params.x, ph = i_dir.w;
     float blink = step(1.5, i_tint.w), sleep = i_tint.w - 2.0 * blink;
+    // Its own build: long and slim or short and stout, and the parts it has.
+    v_o = vec4(in_pos, 1.0);
+    if (i_tint.y > 0.5 && i_tint.y < 1.5 && in_params.x > 0.5) {
+        o = mix(vec3(0.38, 0.12, 0.0), o, step(abs(in_params.x - i_look.w), 0.1));
+        v_o.w = 0.0;
+    }
+    if (i_tint.y > 3.2) {
+        v_o.w = 1.0 - in_params.x;
+        if (i_look.w > 0.5 && o.x > 0.17) o = mix(o, vec3(0.20, 0.22, 0.0) + (o - vec3(0.20, 0.22, 0.0)) * 1.34, 1.0 - in_params.x);
+    }
+    if (i_tint.y > 1.5 && i_tint.y < 3.2 && i_look.w > 0.5) o.z *= 1.0 + 0.30 * in_params.z;
+    if (i_tint.y < 0.5) o.y += i_look.w * 0.050 * cos(o.x * 4.5);
+    o *= vec3(i_look.z, vec2(inversesqrt(i_look.z)));
+    float code = i_look.x;
+    v_l = vec4(floor(code / 65536.0), mod(floor(code / 256.0), 256.0), mod(code, 256.0), i_look.y * 255.0) / 255.0;
+    v_o.w *= 1.0 - step(0.5, in_params.z) * 0.5;
     // Slow breaths.
     o *= 1.0 + 0.035 * sleep * sin(u_gnd.w * 1.7 + ph);
     if (i_tint.y < 0.5) {
@@ -351,19 +368,41 @@ void main() {
     mat3 m = mat3(f, u, r);
     vec3 n = m * in_normal;
     vec3 p = i_pos.xyz + m * o * i_pos.w;
-    v_p = p; v_n = n; v_c = in_color; v_k = vec4(i_tint.xyz, max(sleep, blink)); v_e = in_params.w;
+    v_p = p; v_n = n; v_c = in_color; v_k = vec4(i_tint.xyz, max(sleep, blink));
     gl_Position = u_vp * vec4(p, 1.0);
 }"#)
 }
 pub fn creature_frag() -> String {
     format!("{COMMON}{LIT}{}", r#"
-varying vec3 v_p; varying vec3 v_n; varying vec4 v_c; varying vec4 v_k; varying float v_e;
+varying vec3 v_p; varying vec3 v_n; varying vec4 v_c; varying vec4 v_k; varying vec4 v_o; varying vec4 v_l;
+// The animal's own coat over the model's colours, which keep their shading.
+vec3 coat(vec3 base) {
+    float l = dot(base, vec3(0.35, 0.55, 0.10));
+    float usual = v_k.y < 0.5 ? 0.62 : v_k.y < 1.5 ? 0.36 : v_k.y < 3.2 ? 0.30 : 0.33;
+    float shade = clamp(l / usual, 0.30, 1.30);
+    vec3 own = v_l.rgb, o = v_o.xyz;
+    float light = dot(own, vec3(0.35, 0.55, 0.10));
+    // Markings are dark on a pale coat and pale on a dark one.
+    vec3 other = light > 0.30 ? own * 0.42 : mix(own, vec3(0.93, 0.80, 0.52), 0.62);
+    float marks = floor(v_l.a + 0.5), m = 0.0, w = 0.03;
+    if (marks > 3.5) m = smoothstep(-w, w, o.x - 0.10);
+    else if (marks > 2.5) m = smoothstep(0.045 + w, 0.045, abs(o.z)) + smoothstep(w * 0.8, 0.0, abs(abs(o.z) - 0.13));
+    else if (marks > 1.5) {
+        // Spots in rows, the same on each side.
+        vec2 g = vec2(o.x * 6.0 + 0.5, abs(o.z) * 7.0 - 0.15);
+        g.x += 0.5 * mod(floor(g.y), 2.0);
+        m = smoothstep(0.34, 0.26, length(fract(g) - 0.5));
+    } else if (marks > 0.5) m = smoothstep(0.30, 0.42, abs(fract(o.x * 5.0) - 0.5));
+    m *= smoothstep(0.02, 0.10, o.y + (v_k.y < 0.5 ? 0.16 : v_k.y < 3.2 && v_k.y > 1.5 ? 0.10 : 0.0));
+    vec3 c = mix(own, other, clamp(m, 0.0, 1.0) * 0.9) * shade;
+    return mix(base, c, v_o.w * (v_k.y < 0.5 ? 0.88 : 0.90));
+}
 void main() {
     vec3 n = normalize(v_n);
     vec3 base = v_c.rgb;
     bool eye = v_c.a > 1.5 && v_c.a < 2.5 && v_k.y < 1.5;
+    if (v_c.a < 1.5) base = coat(base);
     if (!eye) base = strain(base, v_k.y > 3.2 ? (v_k.y - 4.0) * 2.0 : v_k.y > 1.5 ? (v_k.y - 2.5) * 2.0 : v_k.z);
-    if (v_k.y < 0.5 && !eye) base = mix(base, vec3(0.95, 0.46, 0.36), 0.55);
     base = mix(base, vec3(0.90, 0.89, 0.88), v_k.x * 0.7);
     vec3 c = lit(base, n, v_p, eye ? 0.9 : v_c.a > 1.5 ? 0.7 : 0.35);
     if (v_k.y < 0.5) {

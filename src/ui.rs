@@ -13,6 +13,10 @@ use crate::temper::{Nature, Treat};
 use crate::sim::{Mood, Sample, Sim};
 use crate::stats::{self, Subject};
 
+#[path = "pocket.rs"]
+pub mod pocket;
+use pocket::Page;
+
 pub const PANEL_W: f32 = 172.0;
 /// Real seconds per day at normal speed.
 pub const DAY_SECONDS: f64 = 30.0;
@@ -82,6 +86,8 @@ const TREAT_HINTS: [&str; 4] = [
 const CARD_W: f32 = 126.0;
 const CARD_Y: f32 = 84.0;
 
+/// Said when there is nothing to say.
+const QUIET: &str = "All is in balance.";
 const MAX_ZOOM: i32 = 6;
 const CENTRE: (f32, f32) = (VIEW_W / 2.0, VIEW_H / 2.0);
 
@@ -151,6 +157,24 @@ pub struct App {
     stroke: Option<Stroke>,
     /// The landscape before each of the last few changes.
     undo: Vec<Shape>,
+    /// Use the layout for small and touch screens; see `pocket`.
+    pub compact: bool,
+    /// What is drawn over the globe there, and takes presses meant for it.
+    covers: Vec<[f32; 4]>,
+    /// The open sheet, and the page of the shop.
+    pub page: Option<Page>,
+    leaf: usize,
+    /// Room an open sheet takes from the globe, and that easing into place.
+    taken: f32,
+    lift: f32,
+    /// Left edge and width of the sliders.
+    dock: (f32, f32),
+    /// Whether the picture fills the whole screen, where that can be asked.
+    pub full: Option<bool>,
+    /// The button for that was pressed.
+    pub want_full: bool,
+    /// The middle of the globe's part of the window.
+    mid: (f32, f32),
 }
 
 impl App {
@@ -197,6 +221,16 @@ impl App {
             brush: 1,
             stroke: None,
             undo: vec![],
+            compact: false,
+            covers: vec![],
+            page: None,
+            leaf: 0,
+            taken: 0.0,
+            lift: 0.0,
+            dock: (0.0, 0.0),
+            full: None,
+            want_full: false,
+            mid: (0.0, 0.0),
         }
     }
 
@@ -280,6 +314,10 @@ impl App {
         self.set_speed(if self.speed > 0.0 { 0.0 } else { self.resume });
     }
 
+    /// Phones without full screen can still open the page without a browser.
+    pub fn no_full_screen(&mut self) {
+        self.note = Some(("Your browser has no full screen. Tap Share, then Add to Home Screen, and open it from there.".into(), 9.0));
+    }
     fn say(&mut self, s: impl Into<String>) {
         self.note = Some((s.into(), 5.0));
     }
@@ -293,6 +331,7 @@ impl App {
         self.turning -= step;
         self.turn_to(self.scene.eye.yaw + step);
         self.flick *= (-dt * 12.0).exp();
+        self.lift += (self.taken - self.lift) * (dt * 9.0).min(1.0);
         self.aside += (self.watch.is_some() as u8 as f32 - self.aside) * (dt * 7.0).min(1.0);
         if let Some(n) = &mut self.note {
             n.1 -= dt;
@@ -696,10 +735,10 @@ impl App {
     /// Everything on screen while seeing through an animal's eyes.
     fn draw_ride(&mut self, cv: &mut Canvas, pixels_per_point: f32) -> Option<Frame> {
         self.ride.as_ref()?;
-        let room = cv.w - if self.bare { 0.0 } else { PANEL_W };
-        let stage = cv.w - self.panel_width();
+        let room = cv.w - if self.bare || self.compact { 0.0 } else { PANEL_W };
+        let stage = if self.compact { cv.w } else { cv.w - self.panel_width() };
         let (w, x, y) = (238.0, room - 243.0, cv.h - 37.0);
-        let on_bar = !self.bare && self.over(x, y, w, 29.0);
+        let on_bar = if self.compact { self.covered() } else { !self.bare && self.over(x, y, w, 29.0) };
         let on_show = self.bare && self.over(cv.w - 50.0, cv.h - 27.0, 50.0, 27.0);
         let ptr = self.ptr;
         if ptr.pressed && ptr.x < room && !on_bar && !on_show {
@@ -725,15 +764,21 @@ impl App {
         if self.bare {
             self.show_button(cv);
         } else {
-            self.panel(cv, room);
-            self.header(cv);
+            if !self.compact {
+                self.panel(cv, room);
+                self.header(cv);
+            }
             let who = if pov::rank(&self.sim, id) == Some(0) { Subject::Krill(id) } else { Subject::Bug(id) };
             let words = stats::card(&self.sim, &self.scene, who).map(|c| (c.title, c.sub));
+            let words = words.map(|(title, sub)| (title, if asleep { format!("{}, asleep", sub.split(',').next().unwrap_or_default()) } else { sub }));
+            if self.compact {
+                let (title, sub) = words.unwrap_or_default();
+                self.pocket_ride(cv, &title, &sub);
+            } else {
             cv.sheet(x, y, w, 29.0, 0.975);
             if let Some((title, sub)) = words {
                 let size = (96.0 / (title.len() as f32 * 0.54)).min(10.6);
                 cv.text(&title, x + 11.0, y + 4.8, size, TEXT, Align::Left);
-                let sub = if asleep { format!("{}, asleep", sub.split(',').next().unwrap_or_default()) } else { sub };
                 cv.text(&sub, x + 11.0, y + 16.6, 8.2, SOFT, Align::Left);
             }
             let (bx, by) = (x + w - 124.0, y + 7.0);
@@ -750,6 +795,7 @@ impl App {
                 self.leave_ride();
             }
             self.messages(cv);
+            }
         }
         let mut f = self.scene.frame(&self.sim);
         (f.eye, f.pov) = (eye, Some(pov));
@@ -778,19 +824,24 @@ impl App {
         self.bare = !self.bare;
         self.woke = self.clock;
     }
+    /// The middle of the globe's part of the window.
+    pub fn middle(&self) -> (f32, f32) {
+        self.mid
+    }
     /// How wide the panel is just now, in points.
-    pub fn panel_width(&self) -> f32 {
+    fn panel_width(&self) -> f32 {
         PANEL_W * self.side
     }
     /// The one button left when everything else is hidden. It grows faint until
     /// the pointer moves.
     fn show_button(&mut self, cv: &mut Canvas) {
         let a = (1.0 - (self.clock - self.woke - 2.5) / 0.6).clamp(0.35, 1.0);
-        let (x, y) = (cv.w - 46.0, cv.h - 23.0);
-        let hot = self.over(x, y, 38.0, 15.0);
+        let tall = self.button_height();
+        let (x, y) = (cv.w - 46.0, cv.h - 8.0 - tall);
+        let hot = self.over(x, y, 38.0, tall);
         let fade = |c: Colour, k: f32| [c[0], c[1], c[2], a * k];
-        cv.card(x, y, 38.0, 15.0, 5.0, fade(CARD, if hot { 0.97 } else { 0.72 }), INK, 0.0, 0.0);
-        cv.text("Show", x + 19.0, y + 4.6, 8.6, fade(TEXT, 1.0), Align::Mid);
+        cv.card(x, y, 38.0, tall, 5.0, fade(CARD, if hot { 0.97 } else { 0.72 }), INK, 0.0, 0.0);
+        cv.text("Show", x + 19.0, y + tall / 2.0 - 2.9, 8.6, fade(TEXT, 1.0), Align::Mid);
         if hot && self.ptr.pressed {
             self.toggle_bare();
         }
@@ -841,22 +892,25 @@ impl App {
         if let Some(f) = self.draw_ride(cv, pixels_per_point) {
             return f;
         }
-        let room = cv.w - if self.bare { 0.0 } else { PANEL_W };
+        let room = cv.w - if self.bare || self.compact { 0.0 } else { PANEL_W };
         // The globe glides to the middle of the space it has.
-        let stage = cv.w - self.panel_width();
-        self.fit = (cv.h / VIEW_H).min(stage / VIEW_W);
+        let [left, top, stage, high] = self.stage(cv);
+        // Small screens spare nothing at the sides.
+        let wide = if self.compact { RS * 2.06 } else { VIEW_W };
+        self.fit = (high / VIEW_H).min(stage / wide);
         let space = stage / 2.0 - RS * self.fit;
-        let want = (CARD_W + 10.0 - space).clamp(0.0, (space - 6.0).max(0.0));
+        let want = if self.compact { 0.0 } else { (CARD_W + 10.0 - space).clamp(0.0, (space - 6.0).max(0.0)) };
         let toward = if self.watch.as_ref().is_some_and(|w| w.right) { -1.0 } else { 1.0 };
-        let mid = (stage / 2.0 + want * self.aside * toward, cv.h / 2.0);
+        let mid = (left + stage / 2.0 + want * self.aside * toward, top + high / 2.0);
+        self.mid = mid;
         let off = (ptr.x - mid.0, ptr.y - mid.1);
-        let on_card = self.watch.as_ref().is_some_and(|w| self.over(card_x(w.right, room), CARD_Y, CARD_W, w.tall));
+        let on_card = !self.compact && self.watch.as_ref().is_some_and(|w| self.over(card_x(w.right, room), CARD_Y, CARD_W, w.tall));
         let (sx, sy) = ((room - SHOP_W) / 2.0, ((cv.h - SHOP_H) / 2.0 - 25.0).max(8.0));
-        let on_purse = !self.bare && self.over(room - 112.0, 6.0, 112.0, 46.0);
-        let on_tools = self.tool.is_some() && self.over(room - BUILD_W - 10.0, cv.h - 59.0, BUILD_W + 10.0, 24.0);
-        let on_stage = if self.bare { self.over(cv.w - 50.0, cv.h - 27.0, 50.0, 27.0) } else { self.over(room - 251.0, cv.h - 32.0, 251.0, 32.0) };
+        let on_purse = !self.bare && !self.compact && self.over(room - 112.0, 6.0, 112.0, 46.0);
+        let on_tools = !self.compact && self.tool.is_some() && self.over(room - BUILD_W - 10.0, cv.h - 59.0, BUILD_W + 10.0, 24.0);
+        let on_stage = if self.bare { self.over(cv.w - 50.0, cv.h - 32.0, 50.0, 32.0) } else if self.compact { self.covered() } else { self.over(room - 251.0, cv.h - 32.0, 251.0, 32.0) };
         // A click outside the shop closes it, unless it was meant for a button.
-        if self.shop && ptr.pressed && ptr.x < room && !on_purse && !on_stage && !self.over(sx, sy, SHOP_W, SHOP_H) {
+        if self.shop && ptr.pressed && ptr.x < room && !on_purse && !on_stage && (self.compact || !self.over(sx, sy, SHOP_W, SHOP_H)) {
             self.shop = false;
             self.ptr.pressed = false;
         }
@@ -936,11 +990,15 @@ impl App {
         }
         // Keep the globe in view. At the widest view this centres it.
         let slack = |view: f32, half: f32| (view / 2.0 - half / self.scale()).max(0.0);
-        let (lx, ly) = (slack(VIEW_W, stage / 2.0), slack(VIEW_H, mid.1));
+        let (lx, ly) = (slack(wide, stage / 2.0), slack(VIEW_H, high / 2.0));
         self.cam.0 = self.cam.0.clamp(CENTRE.0 - lx, CENTRE.0 + lx);
         self.cam.1 = self.cam.1.clamp(CENTRE.1 - ly, CENTRE.1 + ly);
 
-        if self.bare {
+        // Words always sit on top, so whatever the shop covers is left out.
+        let mut ring = None;
+        if self.compact {
+            ring = self.pocket(cv);
+        } else if self.bare {
             self.show_button(cv);
         } else {
             self.purse(cv, room);
@@ -950,9 +1008,9 @@ impl App {
             }
             self.panel(cv, room);
         }
-        // Words always sit on top, so whatever the shop covers is left out.
-        let mut ring = None;
-        if self.shop {
+        if self.compact {
+            // All drawn already.
+        } else if self.shop {
             self.shop_window(cv, sx, sy);
         } else if !self.bare {
             self.header(cv);
@@ -986,7 +1044,7 @@ impl App {
                 None => (),
             }
         }
-        if !self.bare {
+        if !self.bare && !self.compact {
             self.messages(cv);
         }
 
@@ -996,21 +1054,25 @@ impl App {
         f.sun = self.sun();
         f.half = (cv.w / 2.0 / self.scale() / RS, cv.h / 2.0 / self.scale() / RS);
         let x = self.cam.0 + (cv.w / 2.0 - mid.0) / self.scale();
-        f.centre = ((x - CENTRE.0) / RS, (160.0 - self.cam.1) / RS);
+        let y = self.cam.1 + (cv.h / 2.0 - mid.1) / self.scale();
+        f.centre = ((x - CENTRE.0) / RS, (160.0 - y) / RS);
         f.pixel = 1.0 / (RS * self.scale() * pixels_per_point);
         f
     }
 
-    fn header(&mut self, cv: &mut Canvas) {
-        cv.sheet(8.0, 8.0, CARD_W, 68.0, 0.975);
-        cv.text("Krillarium", 18.0, 17.0, 15.0, TEXT, Align::Left);
-        let (word, c) = match self.sim.mood() {
+    fn temper_of_tank(&self) -> (&'static str, Colour) {
+        match self.sim.mood() {
             Mood::Thriving => ("Thriving", LEAF),
             Mood::Stable => ("Stable", SOFT),
             Mood::Strained => ("Strained", SAND),
             Mood::Failing => ("Failing", CORAL),
             Mood::Silent => ("Silent", ROSE),
-        };
+        }
+    }
+    fn header(&mut self, cv: &mut Canvas) {
+        cv.sheet(8.0, 8.0, CARD_W, 68.0, 0.975);
+        cv.text("Krillarium", 18.0, 17.0, 15.0, TEXT, Align::Left);
+        let (word, c) = self.temper_of_tank();
         let hour = (self.sim.day.fract() * 24.0) as i32;
         let (season, n) = self.sim.calendar();
         let spirits = self.sim.spirits();
@@ -1021,11 +1083,12 @@ impl App {
         cv.text(&format!("Spirits {:.0}%", spirits * 100.0), CARD_W - 2.0, 61.0, 8.8, if spirits > 0.37 { SOFT } else { CORAL }, Align::Right);
     }
 
-    /// The open card. Returns the ring around what it describes.
-    fn card(&mut self, cv: &mut Canvas, room: f32) -> Option<Spark> {
+    /// Where the thing on the open card is, its size, and what the card says.
+    /// If it has gone, closes the card and says why.
+    fn described(&mut self) -> Option<((macroquad::math::Vec3, f32), stats::Card)> {
         let w = self.watch.as_mut()?;
         let found = self.scene.around(w.who, &self.sim).zip(stats::card(&self.sim, &self.scene, w.who));
-        let Some(((p, size), c)) = found else {
+        if found.is_none() {
             let what = match w.who {
                 Subject::Krill(id) | Subject::Bug(id) => {
                     format!("{} {}", stats::name(id), if w.aged { "died of old age, and will feed the next ones." } else { "did not survive." })
@@ -1035,29 +1098,35 @@ impl App {
             self.watch = None;
             self.say(what);
             return None;
-        };
+        }
         w.aged = stats::aged(&self.sim, w.who);
+        found
+    }
+    /// The open card. Returns the ring around what it describes.
+    fn card(&mut self, cv: &mut Canvas, room: f32) -> Option<Spark> {
+        let ((p, size), c) = self.described()?;
+        let w = self.watch.as_mut()?;
         let lines = wrap(c.line, 25);
         let (x, y) = (card_x(w.right, room), CARD_Y);
         let decor = if let Subject::Decor(i) = w.who { Some(i) } else { None };
         let pet = if let Subject::Krill(id) | Subject::Bug(id) = w.who { Some(id) } else { None };
-        let tall = 46.0 + c.rows.len() as f32 * 10.4 + lines.len() as f32 * 10.0 + if pet.is_some() { 40.0 } else if decor.is_some() { 22.0 } else { 0.0 };
+        let tall = 46.0 + c.rows.len() as f32 * 9.8 + lines.len() as f32 * 10.0 + if pet.is_some() { 40.0 } else if decor.is_some() { 22.0 } else { 0.0 };
         w.tall = tall;
         cv.sheet(x, y, CARD_W, tall, 0.95);
         let (l, r) = (x + 11.0, x + CARD_W - 11.0);
         // Long names are written a little smaller to clear the cross.
         let letters = (86.0 / (c.title.len() as f32 * 0.54)).min(12.5);
         cv.text(&c.title, l, y + 10.0 + (12.5 - letters) * 0.35, letters, TEXT, Align::Left);
-        cv.text(&c.sub, l, y + 23.5, 8.2, SOFT, Align::Left);
+        cv.text(&c.sub, l, y + 23.5, (104.0 / (c.sub.len() as f32 * 0.485)).min(8.2), SOFT, Align::Left);
         let close = self.button(cv, r - 12.0, y + 7.0, 15.0, "\u{00d7}", false, Some("Close this card. Escape works too."));
         let mut at = y + 38.0;
         for row in &c.rows {
             cv.text(row.name, l, at, 8.2, if row.fine { SOFT } else { CORAL }, Align::Left);
             cv.text(&row.value, r, at, 8.2, if row.fine { TEXT } else { CORAL }, Align::Right);
-            if !matches!(row.name, "Nature" | "Loves") {
+            if !matches!(row.name, "Nature" | "Loves" | "Level" | "Kind") {
                 bar(cv, l + 34.0, at + 2.9, 32.0, None, row.fill, row.fine);
             }
-            at += 10.4;
+            at += 9.8;
         }
         for (i, t) in lines.iter().enumerate() {
             cv.text(t, l, at + 3.0 + i as f32 * 10.0, 8.2, if c.happy { TEXT } else { CORAL }, Align::Left);
@@ -1092,9 +1161,12 @@ impl App {
                 return None;
             }
         }
-        // Drawn on the near side so that nothing covers it.
+        Some(self.ring_round(p, size))
+    }
+    /// Drawn on the near side so that nothing covers it.
+    fn ring_round(&self, p: macroquad::math::Vec3, size: f32) -> Spark {
         let beat = 1.0 + 0.05 * (self.clock * 4.0).sin();
-        Some(Spark::new(Look::Ring, p + self.scene.eye.view * (1.05 - p.dot(self.scene.eye.view)), size * 1.15 * beat, [1.0, 1.0, 1.0, 0.9], 0.0, 1.0, 0.0))
+        Spark::new(Look::Ring, p + self.scene.eye.view * (1.05 - p.dot(self.scene.eye.view)), size * 1.15 * beat, [1.0, 1.0, 1.0, 0.9], 0.0, 1.0, 0.0)
     }
 
     fn pearl(cv: &mut Canvas, x: f32, y: f32, r: f32) {
@@ -1162,15 +1234,24 @@ impl App {
             self.brush = (self.brush + 1) % BRUSHES.len();
         }
         if self.button(cv, x + 47.0, y, 34.0, "Undo", false, Some("Take back the last change to the ground, stones or plants.")) {
-            match self.undo.pop() {
-                Some(shape) => {
-                    self.scene.land.shape = shape;
-                    self.scene.land.resettle();
-                }
-                None => self.say("Nothing to undo."),
-            }
+            self.take_back();
         }
-        if self.button(cv, x + 84.0, y, 38.0, "Reset", false, Some("Put the land, stones and plants back as they first were.")) && self.scene.land.shape != Shape::default() {
+        if self.button(cv, x + 84.0, y, 38.0, "Reset", false, Some("Put the land, stones and plants back as they first were.")) {
+            self.reset_land();
+        }
+    }
+    fn take_back(&mut self) {
+        match self.undo.pop() {
+            Some(shape) => {
+                self.scene.land.shape = shape;
+                self.scene.land.resettle();
+                self.changed = true;
+            }
+            None => self.say("Nothing to undo."),
+        }
+    }
+    fn reset_land(&mut self) {
+        if self.scene.land.shape != Shape::default() {
             self.keep_for_undo();
             self.scene.land.shape = Shape::default();
             self.scene.land.resettle();
@@ -1415,10 +1496,20 @@ impl App {
                 cv.dot(x + 6.5, y, 2.5, if fly { CORAL } else { INK });
             }
             13 => {
-                let spot = |i: i32| (x - 8.5 + i as f32 * 1.7, y + (i as f32 * 0.95).sin() * 3.4);
-                for i in 0..10 {
-                    cv.line(spot(i), spot(i + 1), if i == 6 { 2.6 } else { 2.1 }, if i == 6 { rgb(0xdcb294) } else { rgb(0xa8645e) });
+                // An ant, head to the right.
+                let c = rgb(0x94502f);
+                for i in -1..=1 {
+                    let lx = x + i as f32 * 2.0;
+                    for s in [-1.0, 1.0] {
+                        cv.line((lx, y), (lx + i as f32 * 2.6, y + s * 6.5), 0.55, INK);
+                    }
                 }
+                for s in [-1.0, 1.0] {
+                    cv.line((x + 6.5, y), (x + 10.0, y + s * 4.0), 0.45, INK);
+                }
+                cv.line((x - 7.0, y), (x - 5.0, y), 3.4, c);
+                cv.line((x - 1.5, y), (x + 1.5, y), 1.7, c);
+                cv.dot(x + 5.6, y, 2.6, c);
             }
             _ => {
                 let wall = rgb(0xe9d3a4);
@@ -1511,12 +1602,7 @@ impl App {
                     let info = item.info();
                     let (tx, ty) = (x + 12.0 + (i % 4) as f32 * (w + 4.0), y + 36.0 + (i / 4) as f32 * 61.0);
                     if self.stall(cv, if i < 6 { i } else { i + 8 }, tx, ty, w, info.name, info.price, info.blurb) {
-                        if self.scene.land.trinkets.len() >= MAX_TRINKETS {
-                            self.say("The globe is full. Return something first.");
-                        } else {
-                            self.placing = Some(Placing { item, moving: None });
-                            self.shop = false;
-                        }
+                        self.pick_out(item);
                     }
                 }
                 return;
@@ -1534,16 +1620,30 @@ impl App {
         for (i, (name, price, blurb)) in GEAR.into_iter().enumerate() {
             let (tx, ty) = spot(i, y + 154.0);
             if self.tile(cv, 6 + i, tx, ty, w, name, price, blurb, self.sim.gear[i]) {
-                self.pearls -= price;
-                self.sim.gear[i] = true;
-                self.changed = true;
-                self.cues.push(Cue::Chime);
-                self.say(format!("{name} fitted."));
+                self.fit_gear(i);
             }
         }
         for (i, l) in wrap("Choose a treat, then click an animal to feed it, or any spot for several to share. Happy animals breed sooner, and a cheerful globe earns more pearls.", 70).iter().enumerate() {
             cv.text(l, x + 14.0, y + 251.0 + i as f32 * 10.5, 7.6, SOFT, Align::Left);
         }
+    }
+
+    /// Take a decoration off the shelf, to be set down and paid for.
+    fn pick_out(&mut self, item: Item) {
+        if self.scene.land.trinkets.len() >= MAX_TRINKETS {
+            self.say("The globe is full. Return something first.");
+        } else {
+            self.placing = Some(Placing { item, moving: None });
+            self.shop = false;
+        }
+    }
+    fn fit_gear(&mut self, i: usize) {
+        let (name, price, _) = GEAR[i];
+        self.pearls -= price;
+        self.sim.gear[i] = true;
+        self.changed = true;
+        self.cues.push(Cue::Chime);
+        self.say(format!("{name} fitted."));
     }
 
     /// Animals for sale, and how far every kind has come from the wild.
@@ -1624,10 +1724,10 @@ impl App {
         }
     }
 
-    /// A speech bubble in the empty corner below the globe's left side.
-    fn messages(&mut self, cv: &mut Canvas) {
+    /// What there is to say just now, and its colour.
+    fn words(&self) -> (String, Colour) {
         let silent = self.sim.silent();
-        let (text, c) = if let Some(h) = self.hint {
+        if let Some(h) = self.hint {
             (h.to_string(), SOFT)
         } else if let (Some(p), None) = (self.placing, &self.note) {
             (format!("Click a spot for the {}. It can go on land or under water.", p.item.info().name.to_lowercase()), SOFT)
@@ -1649,9 +1749,13 @@ impl App {
             let tips = self.sim.advice();
             match tips.get((self.clock / 5.0) as usize % tips.len().max(1)) {
                 Some(t) => (t.to_string(), CORAL),
-                None => ("All is in balance.".into(), SOFT),
+                None => (QUIET.into(), SOFT),
             }
-        };
+        }
+    }
+    /// A speech bubble in the empty corner below the globe's left side.
+    fn messages(&mut self, cv: &mut Canvas) {
+        let (text, c) = self.words();
         let lines = wrap(&text, 25);
         let h = lines.len() as f32 * 11.0 + 11.0;
         let y = cv.h - h - 8.0;
@@ -1710,7 +1814,7 @@ impl App {
     }
 
     fn slider(&mut self, cv: &mut Canvas, id: usize, y: f32, name: &str, value: String, hint: &'static str) {
-        let (x, w) = (cv.w - PANEL_W + 14.0, PANEL_W - 28.0);
+        let (x, w) = self.dock;
         let mut v = [
             self.sim.ctl.light,
             self.sim.ctl.day_len,
@@ -1745,22 +1849,26 @@ impl App {
 
     #[allow(clippy::too_many_arguments)]
     fn button(&mut self, cv: &mut Canvas, x: f32, y: f32, w: f32, label: &str, on: bool, hint: Option<&'static str>) -> bool {
-        let hot = self.over(x, y, w, 15.0) && self.dragging.is_none();
+        let tall = self.button_height();
+        let hot = self.over(x, y, w, tall) && self.dragging.is_none();
         if hot && hint.is_some() {
             self.hint = hint;
         }
         let fill = if on { INK } else if hot { TRACK } else { WELL };
-        cv.card(x, y, w, 15.0, 5.0, fill, INK, 0.0, 0.0);
-        cv.text(label, x + w / 2.0, y + 4.6, 8.6, if on { CARD } else { TEXT }, Align::Mid);
+        cv.card(x, y, w, tall, 5.0, fill, INK, 0.0, 0.0);
+        cv.text(label, x + w / 2.0, y + tall / 2.0 - 2.9, 8.6, if on { CARD } else { TEXT }, Align::Mid);
         let hit = hot && self.ptr.pressed;
         self.changed |= hit;
         hit
     }
 
+    fn button_height(&self) -> f32 {
+        if self.compact { pocket::TALL } else { 15.0 }
+    }
+
     /// A reading, with its comfortable range lit along the track.
-    fn gauge(&self, cv: &mut Canvas, y: f32, name: &str, value: String, v: f64, good: (f64, f64)) {
-        let (x, w) = (cv.w - PANEL_W + 14.0, PANEL_W - 28.0);
-        let fine = v >= good.0 - 0.005 && v <= good.1 + 0.005;
+    fn gauge(&self, cv: &mut Canvas, y: f32, name: &str, value: String, v: f64, good: (f64, f64), fine: bool) {
+        let (x, w) = self.dock;
         cv.text(name, x, y, 8.4, if fine { SOFT } else { CORAL }, Align::Left);
         cv.text(&value, x + w, y, 8.4, if fine { TEXT } else { CORAL }, Align::Right);
         bar(cv, x + 48.0, y + 3.0, 62.0, Some(good), v, fine);
@@ -1770,6 +1878,7 @@ impl App {
         cv.sheet(left + 3.0, 8.0, PANEL_W - 11.0, cv.h - 16.0, 1.0);
         let x = left + 14.0;
         let w = PANEL_W - 28.0;
+        self.dock = (x, w);
         // Spread out a little when there is height to spare.
         let spare = (cv.h - 360.0).clamp(0.0, 110.0);
         let mut y = 13.0 + spare * 0.12;
@@ -1781,17 +1890,36 @@ impl App {
         }
         y += 22.0;
 
+        self.sliders(cv, y, 18.6);
+        y += 115.0;
+
+        if self.tend(cv, x, y, w) {
+            return;
+        }
+        y += 19.0;
+        self.eggs(cv, x, y, w, 18.5);
+        y += 41.0;
+        for (i, (name, value, (v, good), fine)) in self.readings().into_iter().enumerate() {
+            self.gauge(cv, y + i as f32 * 10.6, name, value, v, good, fine);
+        }
+        y += 85.5 + spare * 0.1;
+        self.graph(cv, x, y, w, 27.0 + spare * 0.6);
+    }
+
+    fn sliders(&mut self, cv: &mut Canvas, y: f32, step: f32) {
         let c = self.sim.ctl;
         let pct = |v: f64| format!("{:.0}%", v * 100.0);
         self.slider(cv, 0, y, "Light", pct(c.light), "Feeds plants and algae. Too much scorches moss.");
-        self.slider(cv, 1, y + 18.6, "Day length", format!("{:.0} h", c.hours()), "Hours of lamp each day. Plants use oxygen at night.");
-        self.slider(cv, 2, y + 37.2, "Heater", format!("{:.0}C", c.thermostat()), "How warm it is inside the glass. The lamp adds a little by day.");
-        self.slider(cv, 3, y + 55.8, "Air pump", pct(c.pump), "Mixes oxygen from the air into the pond.");
-        self.slider(cv, 4, y + 74.4, "Mist", pct(c.mist), "Lifts pond water onto the soil. The pond drops as it rises.");
-        self.slider(cv, 5, y + 93.0, "Minerals", pct(c.minerals), "Releases nutrients from stone. Feeds plants, and blooms.");
-        y += 115.0;
+        self.slider(cv, 1, y + step, "Day length", format!("{:.0} h", c.hours()), "Hours of lamp each day. Plants use oxygen at night.");
+        self.slider(cv, 2, y + step * 2.0, "Heater", format!("{:.0}C", c.thermostat()), "How warm it is inside the glass. The lamp adds a little by day.");
+        self.slider(cv, 3, y + step * 3.0, "Air pump", pct(c.pump), "Mixes oxygen from the air into the pond.");
+        self.slider(cv, 4, y + step * 4.0, "Mist", pct(c.mist), "Lifts pond water onto the soil. The pond drops as it rises.");
+        self.slider(cv, 5, y + step * 5.0, "Minerals", pct(c.minerals), "Releases nutrients from stone. Feeds plants, and blooms.");
+    }
 
-        let (half, third) = ((w - 4.0) / 2.0, (w - 8.0) / 3.0);
+    /// Skim, prune and start again. True if a new tank was begun.
+    fn tend(&mut self, cv: &mut Canvas, x: f32, y: f32, w: f32) -> bool {
+        let third = (w - 8.0) / 3.0;
         if self.button(cv, x, y, third, "Skim", false, Some("Scoop out a third of the algae and bury it on land.")) {
             let ok = self.sim.skim();
             if ok {
@@ -1815,15 +1943,20 @@ impl App {
                 let (speed, seed, sound) = (self.resume, self.seed + 1, self.sound);
                 let refund: f64 = self.scene.land.trinkets.iter().map(|t| t.item.info().price).sum();
                 let (pearls, gear) = (self.pearls + refund, self.sim.gear);
-                *self = App { sound, pearls, ..App::new(seed) };
+                let (compact, page, lift) = (self.compact, self.page, self.lift);
+                *self = App { sound, pearls, compact, page, lift, taken: lift, ..App::new(seed) };
                 self.sim.gear = gear;
                 self.set_speed(speed);
                 self.changed = true;
-                return;
+                return true;
             }
             self.confirm = 3.0;
         }
-        y += 19.0;
+        false
+    }
+
+    fn eggs(&mut self, cv: &mut Canvas, x: f32, y: f32, w: f32, step: f32) {
+        let half = (w - 4.0) / 2.0;
         for (i, (kind, name, hint)) in [
             (Kind::Krill, "Krill eggs", "Wake up to 8 krill eggs resting in the sand. Krill lay more as they breed."),
             (Kind::Beetle, "Beetle eggs", "Wake up to 4 beetle eggs resting in the leaf litter."),
@@ -1833,29 +1966,40 @@ impl App {
         .into_iter()
         .enumerate()
         {
-            let (bx, by) = (x + (i % 2) as f32 * (half + 4.0), y + (i / 2) as f32 * 18.5);
+            let (bx, by) = (x + (i % 2) as f32 * (half + 4.0), y + (i / 2) as f32 * step);
             if self.button(cv, bx, by, half, &format!("{name} {}", self.sim.eggs(kind)), false, Some(hint)) {
                 self.hatch(kind);
             }
         }
-        y += 41.0;
+    }
 
+    /// Every gauge: its name, reading, level with the range that is good, and
+    /// whether it is within that.
+    #[allow(clippy::type_complexity)]
+    fn readings(&self) -> Vec<(&'static str, String, (f64, (f64, f64)), bool)> {
         let s = &self.sim;
         let moist = s.moisture();
-        self.gauge(cv, y, "Oxygen", pct(s.oxygen()), s.oxygen(), (0.4, 99.0));
-        // The lit range is what the krill now living here like.
+        let pct = |v: f64| format!("{:.0}%", v * 100.0);
+        // The good range is what the krill now living here like.
         let mid = (s.comfort() - 5.0) / 35.0;
-        self.gauge(cv, y + 10.6, "Warmth", format!("{:.0}C", s.temp), (s.temp - 5.0) / 35.0, (mid - 5.0 / 35.0, mid + 5.0 / 35.0));
-        self.gauge(cv, y + 21.2, "Soil", pct(moist), moist, (0.35, 0.82));
-        self.gauge(cv, y + 31.8, "Nutrient", format!("{:.1}", s.nutrients), s.nutrients / 15.0, (0.06, 99.0));
-        self.gauge(cv, y + 42.4, "Algae", format!("{:.1}", s.algae), s.algae / 50.0, (0.016, 0.6));
-        self.gauge(cv, y + 53.0, "Plants", format!("{:.0}", s.plants()), s.plants() / 80.0, (0.15, 99.0));
-        self.gauge(cv, y + 63.6, "Krill", format!("{}", s.krill.len()), s.krill.len() as f64 / 80.0, (0.06, 99.0));
-        self.gauge(cv, y + 74.2, "Bugs", format!("{}", s.bugs.len()), s.bugs.len() as f64 / 112.0, (0.0, 99.0));
-        y += 85.5 + spare * 0.1;
+        [
+            ("Oxygen", pct(s.oxygen()), s.oxygen(), (0.4, 99.0)),
+            ("Warmth", format!("{:.0}C", s.temp), (s.temp - 5.0) / 35.0, (mid - 5.0 / 35.0, mid + 5.0 / 35.0)),
+            ("Soil", pct(moist), moist, (0.35, 0.82)),
+            ("Nutrient", format!("{:.1}", s.nutrients), s.nutrients / 15.0, (0.06, 99.0)),
+            ("Algae", format!("{:.1}", s.algae), s.algae / 50.0, (0.016, 0.6)),
+            ("Plants", format!("{:.0}", s.plants()), s.plants() / 80.0, (0.15, 99.0)),
+            ("Krill", format!("{}", s.krill.len()), s.krill.len() as f64 / 80.0, (0.06, 99.0)),
+            ("Bugs", format!("{}", s.bugs.len()), s.bugs.len() as f64 / 112.0, (0.0, 99.0)),
+        ]
+        .into_iter()
+        .map(|(name, value, v, good)| (name, value, (v, good), v >= good.0 - 0.005 && v <= good.1 + 0.005))
+        .collect()
+    }
 
+    fn graph(&mut self, cv: &mut Canvas, x: f32, y: f32, w: f32, gh: f32) {
+        let s = &self.sim;
         // The last hundred days or so of every living thing.
-        let gh = 27.0 + spare * 0.6;
         cv.card(x, y, w, gh + 4.0, 6.0, rgb(0xf5f7f7), INK, 0.0, 0.0);
         let n = s.history.len().min(300);
         let recent = &s.history[s.history.len() - n..];
@@ -2440,7 +2584,7 @@ mod tests {
                 who.extend([Subject::Fern(0), Subject::Weed(0), Subject::Shroom(0), Subject::Flower(0), Subject::Moss(Default::default())]);
                 for s in who {
                     let c = stats::card(&app.sim, &app.scene, s).unwrap();
-                    assert!(c.rows.iter().all(|r| r.fill.is_finite() && r.value.len() < 10), "{s:?}");
+                    assert!(c.rows.iter().all(|r| r.fill.is_finite() && r.value.len() < if r.name == "Kind" { 17 } else { 10 }), "{s:?}");
                     assert!(wrap(c.line, 25).len() <= 2, "{}", c.line);
                 }
             }

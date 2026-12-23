@@ -89,6 +89,24 @@ impl Canvas {
             .map(|s| Shape { rect: s.rect.map(|v| v * k), shape: [s.shape[0] * k, s.shape[1] * k, s.shape[2], s.shape[3]], ..*s })
             .collect()
     }
+    /// The middle of the first word with this text.
+    #[cfg(test)]
+    pub fn find(&self, label: &str) -> Option<(f32, f32)> {
+        let t = self.words.iter().find(|t| t.text == label)?;
+        let half = t.text.chars().count() as f32 * t.size * 0.25;
+        Some((t.x + match t.align { Align::Left => half, Align::Mid => 0.0, Align::Right => -half }, t.y + t.size * 0.35))
+    }
+    /// Something that has spilled over the edge of the window.
+    #[cfg(test)]
+    pub fn outside(&self) -> Option<String> {
+        let off = |x: f32, y: f32, w: f32, h: f32| x < 0.0 || y < 0.0 || x + w > self.w || y + h > self.h;
+        let word = self.words.iter().find(|t| {
+            let wide = t.text.chars().count() as f32 * t.size * 0.5;
+            off(t.x - match t.align { Align::Left => 0.0, Align::Mid => wide / 2.0, Align::Right => wide }, t.y, wide, t.size * 0.7)
+        });
+        let card = || self.shapes.iter().find(|s| s.shape[2] == 0.0 && off(s.rect[0], s.rect[1], s.rect[2], s.rect[3]));
+        word.map(|t| t.text.clone()).or_else(|| card().map(|s| format!("{:?}", s.rect)))
+    }
     /// Draw the words. `dpi` is how many real pixels make one of the window's.
     pub fn write(&self, plain: &mq::Font, bold: &mq::Font, k: f32, dpi: f32) {
         for t in &self.words {

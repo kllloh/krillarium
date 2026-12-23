@@ -1,6 +1,7 @@
 mod audio;
 mod burrows;
 mod canvas;
+mod coats;
 mod genes;
 mod gfx;
 mod land;
@@ -112,15 +113,27 @@ impl Screen {
         let (plain, bold) = (load(include_bytes!("../assets/Inter-Medium.ttf"))?, load(include_bytes!("../assets/Inter-SemiBold.ttf"))?);
         Ok(Screen { gfx, plain, bold, cv: Canvas::new(MIN_W, MIN_H), pace: Pace::new() })
     }
-    /// Real pixels per window unit, and per point.
-    fn scale() -> (f32, f32) {
+    /// Real pixels per window unit and per point, and whether to use the
+    /// layout for small and touch screens.
+    fn scale() -> (f32, f32, bool) {
         let dpi = mq::screen_dpi_scale();
+        let (k, small) = {
+            let live = save::density();
+            let (w, h) = (mq::screen_width() * dpi / live, mq::screen_height() * dpi / live);
+            let (k, small) = ui::pocket::fit(w, h, save::touch());
+            (k * live, small)
+        };
+        if small {
+            return (dpi, k.max(0.1), true);
+        }
         let fit = (mq::screen_width() / MIN_W).min(mq::screen_height() / MIN_H);
         // On a phone the words stay as large as they can be.
-        (dpi, (fit / ROOMY).max(fit.min(1.0)).max(0.1) * dpi)
+        (dpi, (fit / ROOMY).max(fit.min(1.0)).max(0.1) * dpi, false)
     }
     fn draw(&mut self, app: &mut App, ptr: Pointer) {
-        let (dpi, k) = Self::scale();
+        let (dpi, k, small) = Self::scale();
+        app.compact = small;
+        app.full = save::full();
         let (pw, ph) = (mq::screen_width() * dpi, mq::screen_height() * dpi);
         self.cv.clear(pw / k, ph / k);
         let frame = app.draw(&mut self.cv, ptr, k);
@@ -155,8 +168,10 @@ async fn run() {
         .and_then(|text| App::from_text(&text))
         .unwrap_or_else(|| App::new((macroquad::miniquad::date::now() * 1000.0) as u64));
     let mut since_save = 0.0;
-    let mut full = false;
     let mut pinch: Option<f32> = None;
+    // Where the last finger was, until a mouse moves.
+    let mut finger: Option<mq::Vec2> = None;
+    let mut lifted = false;
     // Sounds are made in the background; the tank is silent until they arrive.
     let audio = std::sync::Arc::new(std::sync::Mutex::new(None));
     let arriving = audio.clone();
@@ -165,25 +180,40 @@ async fn run() {
         *arriving.lock().unwrap() = loaded;
     });
     loop {
-        let (dpi, scale) = Screen::scale();
+        let (dpi, scale, _) = Screen::scale();
         let (mx, my) = mq::mouse_position();
-        let ptr = Pointer {
+        let mut ptr = Pointer {
             x: mx * dpi / scale,
             y: my * dpi / scale,
             down: mq::is_mouse_button_down(mq::MouseButton::Left),
             pressed: mq::is_mouse_button_pressed(mq::MouseButton::Left),
             wheel: mq::mouse_wheel().1,
         };
+        // A finger points at nothing once it has lifted.
+        if !mq::touches().is_empty() {
+            finger = Some(mq::vec2(mx, my));
+            lifted = false;
+        } else if finger.is_some_and(|f| f != mq::vec2(mx, my)) || ptr.wheel != 0.0 {
+            finger = None;
+        }
+        if finger.is_some() && !ptr.down {
+            if lifted {
+                (ptr.x, ptr.y) = (-99.0, -99.0);
+            }
+            lifted = true;
+        }
         // Two fingers: spread to zoom in, pinch to zoom out.
         match mq::touches()[..] {
             [ref a, ref b, ..] => {
                 app.forget_press();
+                (ptr.down, ptr.pressed) = (false, false);
                 let apart = a.position.distance(b.position).max(1.0);
                 let start = *pinch.get_or_insert(apart);
                 if !(0.75..1.33).contains(&(apart / start)) {
-                    let mid = (a.position + b.position) * 0.5 * dpi / scale;
-                    let size = mq::vec2(mq::screen_width(), mq::screen_height()) * dpi / scale;
-                    let off = (mid.x - (size.x - app.panel_width()) / 2.0, mid.y - size.y / 2.0);
+                    // Unlike the mouse, fingers are given in real pixels.
+                    let mid = (a.position + b.position) * 0.5 / scale;
+                    let (x, y) = app.middle();
+                    let off = (mid.x - x, mid.y - y);
                     app.zoom_by(if apart > start { 1 } else { -1 }, off);
                     pinch = Some(apart);
                 }
@@ -238,12 +268,14 @@ async fn run() {
             }
         }
         if mq::is_key_pressed(mq::KeyCode::F) || mq::is_key_pressed(mq::KeyCode::F11) {
-            full = !full;
-            mq::set_fullscreen(full);
+            app.want_full = true;
         }
 
         app.update(mq::get_frame_time().min(0.1));
         screen.draw(&mut app, ptr);
+        if std::mem::take(&mut app.want_full) && !save::flip() {
+            app.no_full_screen();
+        }
         screen.pace.note(mq::get_frame_time());
         if let Some(a) = audio.lock().unwrap().as_mut() {
             a.update(app.mix(), mq::get_frame_time().min(0.1));
@@ -330,6 +362,11 @@ async fn shot(mut screen: Screen, path: &str) {
         app.tool = Some(ui::Tool::Remove);
         (0..200).for_each(|_| app.update(1.0 / 60.0));
     }
+    app.page = match arg("--page").as_deref() {
+        Some("care") => Some(ui::pocket::Page::Care),
+        Some("life") => Some(ui::pocket::Page::Life),
+        _ => None,
+    };
     if let Some(tab) = arg("--shop") {
         app.shop = true;
         app.tab = match tab.as_str() {
@@ -354,6 +391,7 @@ async fn shot(mut screen: Screen, path: &str) {
     }
     // The window may need a moment to reach its full size.
     for _ in 0..4 {
+        (0..if app.compact { 30 } else { 0 }).for_each(|_| app.update(1.0 / 60.0));
         screen.draw(&mut app, Pointer { x: -1.0, y: -1.0, ..Default::default() });
         mq::next_frame().await;
     }

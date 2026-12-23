@@ -1,6 +1,7 @@
 //! What the card says about one animal or plant. Every reading comes from the
 //! same numbers the ecosystem runs on.
 
+use crate::coats;
 use crate::genes::{Genes, Kind};
 use crate::scene::Scene;
 use crate::shop::Item;
@@ -75,6 +76,17 @@ pub fn name(lifespan: f64) -> String {
     n ^= n >> 32;
     let (first, last) = if n & 1 == 0 { (MEN, MEN_LAST) } else { (WOMEN, WOMEN_LAST) };
     format!("{} {}", first[(n >> 1) as usize % 24], last[(n >> 24) as usize % 20])
+}
+
+/// Such as "Spotted red beetle, growing".
+fn looks(kind: Kind, id: f64, stage: &str) -> String {
+    let s = coats::coat(kind, id).map_or(String::new(), |c| format!("{} {}", c.words(), c.species.0));
+    let s = format!("{s}, {stage}");
+    s[..1].to_uppercase() + &s[1..]
+}
+
+fn species_of(kind: Kind, id: f64) -> Vec<Row> {
+    coats::coat(kind, id).map(|c| row("Kind", c.species.1.into(), 0.0, true)).into_iter().collect()
 }
 
 /// What every animal has.
@@ -202,7 +214,7 @@ pub fn card(sim: &Sim, scene: &Scene, s: Subject) -> Option<Card> {
                 _ if k.rest > 0.0 => "Full grown, resting between broods.",
                 _ => "Ready to lay eggs.",
             };
-            Card { title: name(id), kind: "Krill", sub: format!("Krill, {}", body.stage("hatchling")), rows: [body.rows(), heritage(Kind::Krill, &k.genes)].concat(), line: trouble.unwrap_or(body.feeling().map_or(calm, |f| f.0)), happy: trouble.is_none() && body.feeling().is_none_or(|f| f.1) }
+            Card { title: name(id), kind: "Krill", sub: looks(Kind::Krill, id, &body.stage("hatchling")), rows: [species_of(Kind::Krill, id), body.rows(), heritage(Kind::Krill, &k.genes)].concat(), line: trouble.unwrap_or(body.feeling().map_or(calm, |f| f.0)), happy: trouble.is_none() && body.feeling().is_none_or(|f| f.1) }
         }
         Subject::Bug(id) => {
             let b = sim.bugs.iter().find(|b| b.lifespan == id)?;
@@ -251,16 +263,16 @@ pub fn card(sim: &Sim, scene: &Scene, s: Subject) -> Option<Card> {
             let kind = ["Beetle", "Firefly", "Ant"][b.kind as usize];
             // What the whole nest gives back each day.
             let nest = ant.then(|| row("Compost", format!("+{:.2}", sim.ant_yield()), (sim.ant_yield() / 0.5).min(1.0), true));
-            Card { title: name(id), kind, sub: format!("{kind}, {}", body.stage("young")), rows: body.rows().into_iter().chain(nest).chain(heritage(kin, &b.genes)).collect(), line: trouble.unwrap_or(body.feeling().map_or(calm, |f| f.0)), happy: trouble.is_none() && body.feeling().is_none_or(|f| f.1) }
+            Card { title: name(id), kind, sub: looks(kin, id, &body.stage("young")), rows: species_of(kin, id).into_iter().chain(body.rows()).chain(nest).chain(heritage(kin, &b.genes)).collect(), line: trouble.unwrap_or(body.feeling().map_or(calm, |f| f.0)), happy: trouble.is_none() && body.feeling().is_none_or(|f| f.1) }
         }
         Subject::Fern(_) | Subject::Weed(_) | Subject::Moss(_) => {
             let (kind, what, (title, sub), name) = match s {
-                Subject::Fern(i) => (Plant::Fern, "Fern", species::bank(scene.land.ferns[i].0).names(), "Size"),
+                Subject::Fern(i) => (Plant::Fern, "Fern", species::bank(scene.land.ferns[i].0, scene.land.ferns[i].1).0.names(), "Size"),
                 Subject::Weed(i) => {
                     let q = scene.land.weeds[i].0;
                     (Plant::Weed, "Waterweed", species::pond(q, scene.land.base(q)).names(), "Size")
                 }
-                _ => (Plant::Moss, "Moss", ("Cushion moss", "Leucobryum glaucum"), "Cover"),
+                _ => (Plant::Moss, "Moss", ("Cushion moss", "Leucobryum candidum"), "Cover"),
             };
             let g = sim.growth(kind);
             let night = sim.light_now < 0.02;
@@ -275,7 +287,14 @@ pub fn card(sim: &Sim, scene: &Scene, s: Subject) -> Option<Card> {
                 row("Growth", format!("{:+.0}%", net * 100.0), net / 0.25, net > 0.0 || night),
             ];
             let genes = &sim.plant_genes[kind as usize];
-            let rows = [rows, heritage([Kind::Weed, Kind::Moss, Kind::Fern][kind as usize], genes)].concat();
+            let level = match s {
+                Subject::Fern(i) if scene.land.ferns[i].1 > species::TREE => Some("Canopy"),
+                Subject::Fern(_) => Some("Middle"),
+                Subject::Moss(_) => Some("Ground"),
+                _ => None,
+            };
+            let level = level.map(|l| row("Level", l.into(), 0.0, true)).into_iter().collect();
+            let rows = [level, rows, heritage([Kind::Weed, Kind::Moss, Kind::Fern][kind as usize], genes)].concat();
             let trouble = match () {
                 _ if g.water < 0.6 && sim.moisture() < 0.5 => Some("Drying out. Add mist."),
                 _ if g.water < 0.6 => Some("Its roots are drowning. Ease off the mist."),
@@ -294,13 +313,14 @@ pub fn card(sim: &Sim, scene: &Scene, s: Subject) -> Option<Card> {
             };
             Card { title: title.into(), kind: what, sub: sub.into(), rows, line: trouble.unwrap_or(calm), happy: trouble.is_none() }
         }
-        Subject::Shroom(_) => {
+        Subject::Shroom(i) => {
             let scarce = sim.litter < 1.5;
             Card {
-                title: "Fly agaric".into(),
+                title: species::SHROOMS[i % 3].0.into(),
                 kind: "Mushroom",
-                sub: "Amanita muscaria".into(),
+                sub: species::SHROOMS[i % 3].1.into(),
                 rows: vec![
+                    row("Level", "Ground".into(), 0.0, true),
                     share("Size", size, 0.0),
                     share("Litter", (sim.litter / 6.0).min(1.0), 0.25),
                     share("Damp", sim.moisture(), 0.3),
@@ -320,6 +340,7 @@ pub fn card(sim: &Sim, scene: &Scene, s: Subject) -> Option<Card> {
             kind: "Flower",
             sub: species::flower(scene.land.flowers[i].0).names().1.into(),
             rows: vec![
+                row("Level", "Ground".into(), 0.0, true),
                 share("Open", size, 0.0),
                 share("Moss", (sim.moss / 20.0).min(1.0), 0.2),
                 share("Damp", sim.moisture(), 0.3),

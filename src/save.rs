@@ -5,6 +5,23 @@
 mod place {
     use std::path::PathBuf;
 
+    thread_local!(static FULL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+    pub fn full() -> Option<bool> {
+        Some(FULL.get())
+    }
+    pub fn flip() -> bool {
+        FULL.set(!FULL.get());
+        macroquad::window::set_fullscreen(FULL.get());
+        true
+    }
+    pub fn density() -> f32 {
+        macroquad::window::screen_dpi_scale()
+    }
+    /// Only pretended, to see the layout for phones.
+    pub fn touch() -> bool {
+        std::env::args().any(|a| a == "--touch")
+    }
+
     fn file() -> Option<PathBuf> {
         let dir = if cfg!(windows) {
             PathBuf::from(std::env::var_os("APPDATA")?)
@@ -36,6 +53,34 @@ mod place {
         fn krill_store(ptr: *const u8, len: u32) -> u32;
         fn krill_load_size() -> u32;
         fn krill_load(ptr: *mut u8, len: u32);
+        fn krill_touch() -> u32;
+        fn krill_density() -> f32;
+        fn krill_full() -> u32;
+        fn krill_flip();
+    }
+    /// Is the picture on the full screen? `None` if there is no browser to hide.
+    pub fn full() -> Option<bool> {
+        match unsafe { krill_full() } {
+            1 => Some(true),
+            3 => None,
+            _ => Some(false),
+        }
+    }
+    /// Fill the screen, or stop. False if this browser never can.
+    pub fn flip() -> bool {
+        let can = unsafe { krill_full() } < 2;
+        if can {
+            unsafe { krill_flip() }
+        }
+        can
+    }
+    /// Real pixels per page pixel just now. The engine only asks once.
+    pub fn density() -> f32 {
+        unsafe { krill_density() }.clamp(0.25, 8.0)
+    }
+    /// Is this a phone or a tablet?
+    pub fn touch() -> bool {
+        unsafe { krill_touch() != 0 }
     }
     /// Lets the loader check that save.js and the game belong together.
     #[no_mangle]
@@ -58,4 +103,4 @@ mod place {
     }
 }
 
-pub use place::{load, store};
+pub use place::{density, flip, full, load, store, touch};

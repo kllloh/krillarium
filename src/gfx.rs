@@ -90,6 +90,8 @@ pub struct Creature {
     pub pos: [f32; 4],
     pub dir: [f32; 4],
     pub tint: [f32; 4],
+    /// Its own colour and build; see `coats`.
+    pub look: [f32; 4],
 }
 
 /// Which little drawing a particle is, in the order the shader knows them.
@@ -208,7 +210,7 @@ struct World {
     land: Model,
     water: Model,
     props: Model,
-    flora: [Model; 3],
+    flora: [Model; 4],
     decor: Vec<Model>,
 }
 
@@ -292,7 +294,7 @@ impl Gfx {
         let land = build(&solid_v, &shaders::land_frag(), &["shadow", "burrows", "furrows"], &[per_vertex.clone()], &model, &[thick])?;
         let shade = build(&shaders::shadow_vert(), shaders::SHADOW_FRAG, &[], &[per_vertex.clone()], &model, &[thick])?;
         let water = build(&shaders::water_vert(), &shaders::water_frag(), &[], &[per_vertex.clone()], &model, &[sheet])?;
-        let attrs: Vec<_> = model.iter().cloned().chain(each(&["i_pos", "i_dir", "i_tint"])).collect();
+        let attrs: Vec<_> = model.iter().cloned().chain(each(&["i_pos", "i_dir", "i_tint", "i_look"])).collect();
         let creature = build(&shaders::creature_vert(), &shaders::creature_frag(), SHADE, &[per_vertex, per_item.clone()], &attrs, &[thick])?;
         let plane_v = shaders::plane_vert();
         let room = build(&plane_v, &shaders::room_frag(), &[], &[BufferLayout::default()], &[corner.clone()], &[flat])?;

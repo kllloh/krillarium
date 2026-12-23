@@ -7,6 +7,7 @@
 use crate::shop::{Item, Trinket, MAX_TRINKETS};
 use crate::nest::Nest;
 use crate::sim::Rng;
+use crate::species::{self, TREE};
 use macroquad::math::{vec2, vec3, Vec2, Vec3};
 use std::f32::consts::TAU;
 
@@ -244,10 +245,41 @@ impl Land {
         for i in (1..l.weeds.len()).rev() {
             l.weeds.swap(i, (rng.f() * (i + 1) as f32) as usize % (i + 1));
         }
+        l.nest = Nest::find(&l, None);
+        l.plant_trees();
         let heights = (0..GRID * GRID).map(|i| l.raw(Self::node(i))).collect();
         l.wild = Wild { stones: l.stones.clone(), ferns: l.ferns.clone(), weeds: l.weeds.clone(), shrooms: l.shrooms.clone(), flowers: l.flowers.clone(), heights };
-        l.nest = Nest::find(&l, None);
         l
+    }
+
+    /// The upper level: a few small trees, one of each kind before any repeats.
+    fn plant_trees(&mut self) {
+        let mut rng = Rng::new(self.seed ^ 0x7EE5);
+        let first = (rng.f() * 4.0) as usize;
+        let mut n = 0;
+        for _ in 0..6000 {
+            if n == 6 {
+                break;
+            }
+            let q = self.anywhere(&mut rng);
+            let mut own = rng.fork();
+            // The kind goes in the last digits; see `species::bank`.
+            let size = ((TREE + own.range(0.72, 0.98)) * 250.0).floor() * 0.004 + (first + n) as f32 % 4.0 * 0.001 + 0.0005;
+            let clear = self.stones.iter().all(|s| q.distance(vec2(s.at.x, s.at.z)) > s.r + 0.05)
+                && self.ferns.iter().all(|f| f.0.distance(q) > if f.1 > TREE { 0.30 } else { 0.085 })
+                && self.shrooms.iter().all(|s| s.distance(q) > 0.06)
+                && self.nest.iter().flat_map(|n| n.doors()).all(|(_, d)| q.distance(vec2(d.x, d.z)) > 0.08);
+            if clear && self.field(q) < 0.38 && self.headroom(q, size) {
+                self.ferns.push((q, size));
+                n += 1;
+            }
+        }
+    }
+    /// Is there space under the glass for a plant of this size?
+    fn headroom(&self, q: Vec2, size: f32) -> bool {
+        let (form, size) = species::bank(q, size);
+        let top = self.base(q) + form.tall() * size;
+        vec3(q.x, top, q.y).length() < 0.90 && q.length() + 0.13 * size < (0.93f32 * 0.93 - top * top).max(0.0).sqrt() + 0.06
     }
 
     /// Call after any change to the trinkets.
@@ -337,7 +369,7 @@ impl Land {
             let h = l.base(q);
             (l.shape.at(q) == 0.0 || h > -0.14 && vec3(q.x, h + 0.12, q.y).length() < 0.90) && clear(l, q)
         };
-        self.ferns = wild.ferns.iter().filter(|f| dry(self, f.0)).copied().collect();
+        self.ferns = wild.ferns.iter().filter(|f| dry(self, f.0) && (f.1 < TREE || self.headroom(f.0, f.1))).copied().collect();
         self.weeds = wild.weeds.iter().filter(|w| (self.base(w.0) < -0.36 || REEDY.contains(&self.base(w.0))) && clear(self, w.0)).copied().collect();
         self.shrooms = wild.shrooms.iter().filter(|q| dry(self, **q)).copied().collect();
         self.flowers = wild.flowers.iter().filter(|f| self.grows(f.0, 0.0) && clear(self, f.0)).copied().collect();
