@@ -322,6 +322,31 @@ pub fn props(land: &Land) -> Mesh {
             },
         );
     }
+    // Anthills: a ring of crumbs round each way into the nest.
+    for (k, d) in land.nest.iter().flat_map(|n| n.doors()) {
+        let r = if k == 0 { 0.046 } else { 0.034 };
+        let up = land.slope(vec2(d.x, d.z));
+        let (light, dark) = (rgb(0xb08a68), rgb(0x3d2c22));
+        m.surface(
+            22,
+            12,
+            BODY,
+            |u, v| {
+                // From the outer foot, over the rim, and down the hole.
+                let (s, c) = (u * TAU).sin_cos();
+                let out = r * (1.0 - 0.84 * v);
+                let rough = 1.0 + 0.16 * (noise(c * 3.0 + 7.0 + k as f32, s * 3.0 + v * 4.0 + 7.0) - 0.5);
+                let h = r * 0.44 * (v * 1.45 * PI).sin().max(-0.5) * rough - 0.002;
+                let flat = vec3(c * out * rough, 0.0, s * out * rough);
+                let at = d + flat + Vec3::Y * (h - flat.dot(up) / up.y);
+                (at, d - up * r * 0.7 + flat * 0.6)
+            },
+            |u, v, _| {
+                let speck = 0.86 + 0.28 * noise(u * 40.0, v * 14.0);
+                if v > 0.80 { dark } else { light * speck }
+            },
+        );
+    }
     let mut rng = Rng::new(land.seed ^ 0x77);
     let mut cushions = 0;
     for _ in 0..6000 {
@@ -704,36 +729,77 @@ pub fn firefly() -> Mesh {
     m
 }
 
-/// An earthworm, one unit long, crawling towards +x. Params: how far along.
-pub fn worm() -> Mesh {
+/// An ant, about one unit long, facing +x, with a piece of leaf in its jaws.
+/// Params: 1 for the leaf, nothing, how far down a leg, and the leg's beat.
+pub fn ant() -> Mesh {
     let mut m = Mesh::default();
     let part = |finish: f32| Part { finish, ..BODY };
-    let (pink, rose, pale) = (rgb(0xb9807a), rgb(0x8a4f4c), rgb(0xdcb294));
-    let girth = |s: f32| {
-        let ends = (s / 0.10).min(1.0).powf(0.6) * ((1.0 - s) / 0.16).clamp(0.0, 1.0).powf(0.6);
-        let saddle = 0.014 * (1.0 - ((s - 0.31) / 0.075).powi(2)).max(0.0).sqrt();
-        (0.074 - 0.016 * s + saddle) * ends * (1.0 - 0.06 * (0.5 - 0.5 * (s * 26.0 * TAU).cos()))
-    };
+    let (rust, dark, pale) = (rgb(0x8a4a30), rgb(0x4a2a20), rgb(0xa8694a));
+    // The gaster, banded, then the waist, the chest and the head.
     m.surface(
+        22,
         14,
-        64,
         part(PLAIN),
         |u, v| {
-            let c = vec3(0.5 - v, 0.055, 0.0);
-            let (s, k) = (u * TAU).sin_cos();
-            (c + vec3(0.0, s, k) * girth(v), c)
+            let (d, c) = (dir(u, v), vec3(-0.30, 0.22, 0.0));
+            (c + d * vec3(0.215, 0.150, 0.150) * (1.0 - 0.18 * (-d.x).max(0.0)), c)
         },
-        |_, v, n| {
-            // The pale saddle, and fine rings.
-            let c = if (0.235..0.385).contains(&v) { pale } else if (v * 26.0).fract() < 0.26 { rose } else { pink };
-            if n.y < -0.4 { c.lerp(pale, 0.5) } else { c }
+        |u, v, _| if (dir(u, v).x * 9.0).cos() < -0.72 { rust } else { dark },
+    );
+    m.ball(vec3(-0.065, 0.185, 0.0), vec3(0.045, 0.062, 0.040), 8, part(PLAIN), rust);
+    m.ball(vec3(0.075, 0.205, 0.0), vec3(0.140, 0.088, 0.082), 14, part(PLAIN), rust);
+    m.ball(vec3(0.305, 0.235, 0.0), vec3(0.122, 0.102, 0.116), 16, part(PLAIN), rust.lerp(dark, 0.25));
+    for z in [-1.0, 1.0f32] {
+        m.tube(5, 5, part(PLAIN), |v| vec3(0.400 + 0.075 * v, 0.200 - 0.02 * v, z * (0.055 - 0.040 * v * v)), |v| 0.020 * (1.1 - v), |_, _, _| dark);
+        m.ball(vec3(0.340, 0.262, z * 0.097), Vec3::splat(0.026), 8, part(SMOOTH), rgb(0x120f0c));
+        // Feelers with a sharp elbow.
+        m.tube(4, 9, part(PLAIN), |v| {
+            let (a, b) = ((v / 0.45).min(1.0), ((v - 0.45) / 0.55).max(0.0));
+            vec3(0.385 + 0.030 * a + 0.150 * b, 0.285 + 0.105 * a - 0.045 * b, z * (0.045 + 0.085 * a + 0.035 * b))
+        }, |v| if v > 0.72 { 0.013 } else { 0.009 }, |_, _, _| pale);
+        for i in 0..3 {
+            let first = m.v.len();
+            let x = 0.150 - i as f32 * 0.075;
+            let sweep = [0.20, -0.04, -0.27][i];
+            m.tube(
+                5,
+                10,
+                part(PLAIN),
+                |v| {
+                    let knee = (v / 0.42).min(1.0);
+                    vec3(x + sweep * v, 0.180 + 0.105 * knee - 0.480 * (v - 0.42).max(0.0), z * (0.060 + 0.150 * knee + 0.150 * (v - 0.42).max(0.0)))
+                },
+                |v| if v < 0.42 { 0.020 } else if v < 0.75 { 0.014 } else { 0.009 },
+                |_, v, _| if v > 0.42 { pale } else { rust },
+            );
+            for v in &mut m.v[first..] {
+                let out = ((v.pos[2].abs() - 0.06) / 0.24).clamp(0.0, 1.0);
+                v.params = [0.0, 0.0, out, if (i % 2 == 0) == (z > 0.0) { 0.0 } else { 0.5 }];
+            }
+        }
+    }
+    // A cut piece of leaf, held up like a sail. Two sided, so it is a thin lens.
+    let first = m.v.len();
+    let (low, high) = (rgb(0x6f9453), rgb(0x9db868));
+    m.surface(
+        16,
+        8,
+        part(PLAIN),
+        |u, v| {
+            let (d, c) = (dir(u, v), vec3(0.44, 0.46, 0.0));
+            (c + d * vec3(0.27, 0.215, 0.022) + Vec3::Y * 0.10 * d.x * d.x, c)
+        },
+        |u, v, _| {
+            let d = dir(u, v);
+            if d.y.abs() < 0.10 { high.lerp(WHITE_LEAF, 0.4) } else { low.lerp(high, 0.5 + 0.5 * d.y) }
         },
     );
-    for v in &mut m.v {
-        v.params = [(0.5 - v.pos[0]).clamp(0.0, 1.0), 0.0, 0.0, 0.0];
+    for v in &mut m.v[first..] {
+        v.params = [1.0, 0.0, 0.0, 0.0];
     }
     m
 }
+const WHITE_LEAF: Vec3 = Vec3::new(0.90, 0.93, 0.78);
 
 /// Corners of a square, for particles and full-screen shapes.
 pub const SQUARE: [Vec2; 4] = [Vec2::new(-1.0, -1.0), Vec2::new(1.0, -1.0), Vec2::new(1.0, 1.0), Vec2::new(-1.0, 1.0)];

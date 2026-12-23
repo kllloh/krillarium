@@ -278,7 +278,7 @@ void main() {
         float hole = smoothstep(0.44, 0.56, open) * step(0.004, top);
         if (hole > 0.0) {
             float lap = u_soil.x + 0.0025 * sin(a * 90.0 + u_gnd.w * 1.5);
-            vec3 air = vec3(0.25, 0.19, 0.17);
+            vec3 air = vec3(0.80, 0.70, 0.60);
             vec3 wet = vec3(0.36, 0.72, 0.80);
             c = mix(c, mix(air, wet, smoothstep(lap + 0.002, lap - 0.002, p.y)), hole);
         }
@@ -293,9 +293,9 @@ void main() {
         moss = strain(moss, u_grow2.w);
         moss = mix(moss, vec3(0.64, 0.57, 0.38), u_water.w);
         c = mix(c, moss, smoothstep(0.0, 0.015, m) * e);
-        // The roofs of shallow tunnels, and the mouths where worms come up.
+        // Trails that the ants have worn.
         float open = texture2D(furrows, p.xz * 0.5 + 0.5).r;
-        vec3 cut = mix(earth * 0.60, vec3(0.42, 0.74, 0.80), smoothstep(0.45, 0.75, u_soil.y) * smoothstep(0.50, 0.70, open));
+        vec3 cut = mix(earth * 0.60, vec3(0.42, 0.74, 0.80), smoothstep(0.78, 0.92, u_soil.y) * smoothstep(0.50, 0.70, open));
         c = mix(c, cut, smoothstep(0.42, 0.56, open) * e);
     }
     c = lit(c, n, p, 0.0);
@@ -333,14 +333,11 @@ void main() {
         // Settle down between the feet.
         o.y -= 0.085 * sleep * (1.0 - in_params.z);
     } else if (i_tint.y > 3.2) {
-        // A worm: long bends, and a bulge that runs from head to tail. One
-        // against the glass bends up and down, so that it stays against it.
-        float bend = sin(ph * 1.5 - s * 6.5) * 0.11 * (0.25 + 0.75 * s) + 0.10 * sleep * sin(s * 9.0);
-        float ripple = sin(ph * 3.4 - s * 10.0) * (1.0 - sleep);
-        o.yz *= 1.0 + 0.16 * ripple;
-        o.x += ripple * 0.030;
-        o.y += mix(max(ripple, 0.0) * 0.030, bend, i_tint.z);
-        o.z += mix(bend, 0.0, i_tint.z);
+        // An ant: three legs down and three up, and a leaf only when it has one.
+        o.x += sin(ph * 15.0 + in_params.w * 6.283) * in_params.z * 0.13;
+        o.y += max(cos(ph * 15.0 + in_params.w * 6.283), 0.0) * in_params.z * 0.05 * (1.0 - sleep);
+        o.y -= 0.075 * sleep * (1.0 - in_params.z);
+        o = mix(o, vec3(0.42, 0.21, 0.0), in_params.x * (1.0 - i_tint.z));
     } else {
         o.y += sin(u_gnd.w * 46.0 + ph) * abs(o.z) * in_params.z * 0.9 * (1.0 - sleep);
         // Wings fold along the back.
@@ -416,7 +413,7 @@ vec3 outside(vec3 d, vec4 sun) {
 vec3 ray(vec2 q) { return normalize(u_right.xyz * q.x + u_up.xyz * q.y - u_view.xyz); }
 "#;
 
-/// A worm's view: the tunnel it is in, with a window where it meets the glass.
+/// An ant's view: the tunnel it is in, with a window where it meets the glass.
 /// u_extra is the sun; u_soil.zw are how deep it is and how close to the glass.
 pub fn tunnel_frag() -> String {
     format!("{COMMON}{OUTSIDE}{}", r#"

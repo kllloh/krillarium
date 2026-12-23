@@ -5,6 +5,7 @@ mod genes;
 mod gfx;
 mod land;
 mod models;
+mod nest;
 mod pov;
 mod save;
 mod scene;
@@ -287,6 +288,10 @@ async fn shot(mut screen: Screen, path: &str) {
     for _ in 0..360 {
         app.update(1.0 / 60.0);
     }
+    if arg("--do").as_deref() == Some("nest") {
+        app.scene.dug = nest::EDGES as f32;
+        (0..1500).for_each(|_| app.update(1.0 / 60.0));
+    }
     if let Some(a) = arg("--turn") {
         app.turn(a.parse::<f32>().unwrap().to_radians());
         (0..240).for_each(|_| app.update(1.0 / 60.0));
@@ -339,7 +344,7 @@ async fn shot(mut screen: Screen, path: &str) {
     }
     if let Some(kind) = arg("--pov") {
         let hops: usize = arg("--hop").map_or(0, |h| h.parse().unwrap());
-        for _ in 0..=hops * 4 + ["krill", "beetle", "firefly", "worm"].iter().position(|k| *k == kind).unwrap() {
+        for _ in 0..=hops * 4 + ["krill", "beetle", "firefly", "ant"].iter().position(|k| *k == kind).unwrap() {
             app.ride_next(1);
         }
         if let Some((x, y)) = arg("--look").and_then(|a| a.split_once(',').map(|(x, y)| (x.parse().unwrap(), y.parse().unwrap()))) {

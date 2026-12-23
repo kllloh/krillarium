@@ -1,4 +1,4 @@
-//! Tunnels that worms leave in the soil: one sheet wrapped round the glass,
+//! The openings that ants make in the soil: one sheet wrapped round the glass,
 //! where the bank is seen cut through, and one lying over the ground. Each is
 //! a picture of how open the soil is, which the land's shader fills with earth,
 //! air or water.
@@ -63,7 +63,7 @@ impl Burrows {
         let size = (r / around * GLASS_W as f32, r / DEPTH * GLASS_H as f32);
         self.rev += carve(&mut self.glass, GLASS_W, GLASS_H, true, (x, y), size) as u32;
     }
-    /// Leave a furrow in the ground above a worm.
+    /// Wear a trail into the ground where ants walk.
     pub fn dig_top(&mut self, q: Vec2, r: f32) {
         let at = |v: f32| (v * 0.5 + 0.5) * TOP as f32;
         let size = r * 0.5 * TOP as f32;

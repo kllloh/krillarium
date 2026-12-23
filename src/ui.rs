@@ -209,6 +209,9 @@ impl App {
         }
         s += &self.scene.land.shape.to_text();
         s += &self.scene.burrows.to_text();
+        if let Some(n) = &self.scene.land.nest {
+            s += &format!("nest {} {:.2}\n", n.angle, self.scene.dug);
+        }
         s + &self.sim.to_text()
     }
     pub fn from_text(text: &str) -> Option<Self> {
@@ -222,6 +225,7 @@ impl App {
         let mut app = App { sound, ..App::new(seed) };
         // Saves from before there were pearls start with the usual purse.
         let mut rest = rest;
+        let mut nest = None;
         let mut gear = [false; 4];
         while let Some((line, more)) = rest.split_once('\n') {
             let words: Vec<&str> = line.split(' ').collect();
@@ -242,6 +246,10 @@ impl App {
                 }
                 ["ground", hex] => app.scene.land.shape.read_ground(hex)?,
                 [name @ ("burrows" | "furrows"), ref runs @ ..] => app.scene.burrows.read(name, runs)?,
+                ["nest", angle, dug] => {
+                    let n: Vec<f32> = [angle, dug].iter().map(|v| v.parse().ok().filter(|v: &f32| (0.0..30.0).contains(v))).collect::<Option<_>>()?;
+                    (nest, app.scene.dug) = (Some(n[0]), n[1].max(1.0));
+                }
                 ["gone", bits] => app.scene.land.shape.gone = bits.parse().ok()?,
                 ["dug", x, y] => {
                     let at = macroquad::math::vec2(x.parse().ok()?, y.parse().ok()?);
@@ -254,6 +262,7 @@ impl App {
             }
             rest = more;
         }
+        app.scene.land.settle_nest(nest);
         app.scene.land.resettle();
         app.sim = Sim::from_text(rest)?;
         app.sim.gear = gear;
@@ -306,7 +315,7 @@ impl App {
     fn report(&mut self) {
         let many = |s: &Sim, k: Kind| match k {
             Kind::Krill => s.krill.len(),
-            Kind::Beetle | Kind::Firefly | Kind::Worm => s.bugs.iter().filter(|b| b.kind.kind() == k).count(),
+            Kind::Beetle | Kind::Firefly | Kind::Ant => s.bugs.iter().filter(|b| b.kind.kind() == k).count(),
             _ => 99,
         };
         let sim = &self.sim;
@@ -344,6 +353,9 @@ impl App {
         }
         self.pearls -= price;
         self.scene.arrive(&mut self.sim);
+        if kind == Kind::Ant {
+            self.show_nest();
+        }
         // Newcomers shift the average; that is not evolution.
         self.told = None;
         self.changed = true;
@@ -397,6 +409,14 @@ impl App {
     }
     fn turn_to(&mut self, yaw: f32) {
         self.scene.eye = Eye::at(yaw.rem_euclid(std::f32::consts::TAU));
+    }
+    /// Bring the ants' nest round to the front.
+    fn show_nest(&mut self) {
+        use std::f32::consts::{FRAC_PI_4, PI, TAU};
+        if let Some(n) = self.scene.land.nest.as_ref().filter(|_| self.ride.is_none()) {
+            let by = FRAC_PI_4 - n.angle - self.scene.eye.yaw;
+            self.turning = (by + PI).rem_euclid(TAU) - PI;
+        }
     }
     /// Turn the globe smoothly. Above 0 brings its right side to the front.
     pub fn turn(&mut self, by: f32) {
@@ -489,6 +509,9 @@ impl App {
                 self.scene.flourish(Flourish::Hatch, &self.sim);
             }
             self.scene.arrive(&mut self.sim);
+            if kind == Kind::Ant {
+                self.show_nest();
+            }
         }
         self.say(match born {
             0 => format!("No {name} can hatch just now. More eggs are laid as they breed."),
@@ -781,7 +804,7 @@ impl App {
         let s = &self.sim;
         let [spring, summer, autumn, winter] = s.seasons().map(|v| v as f32);
         let night = self.scene.darkness();
-        let insects = (s.bugs.iter().filter(|b| b.kind.kind() != Kind::Worm).count() as f32 / 12.0).min(1.0);
+        let insects = (s.bugs.iter().filter(|b| b.kind.kind() != Kind::Ant).count() as f32 / 12.0).min(1.0);
         let pond = (s.pond as f32 / 80.0).min(1.2);
         let hush = if s.krill.is_empty() { 0.5 } else { 1.0 };
         let chord = |w: f32| w * 0.42 * hush;
@@ -1805,7 +1828,7 @@ impl App {
             (Kind::Krill, "Krill eggs", "Wake up to 8 krill eggs resting in the sand. Krill lay more as they breed."),
             (Kind::Beetle, "Beetle eggs", "Wake up to 4 beetle eggs resting in the leaf litter."),
             (Kind::Firefly, "Firefly eggs", "Wake up to 4 firefly eggs resting in the moss."),
-            (Kind::Worm, "Worm eggs", "Wake up to 4 worm eggs resting in the soil."),
+            (Kind::Ant, "Ant eggs", "Wake up to 4 ant eggs resting in the nest."),
         ]
         .into_iter()
         .enumerate()
@@ -1828,7 +1851,7 @@ impl App {
         self.gauge(cv, y + 42.4, "Algae", format!("{:.1}", s.algae), s.algae / 50.0, (0.016, 0.6));
         self.gauge(cv, y + 53.0, "Plants", format!("{:.0}", s.plants()), s.plants() / 80.0, (0.15, 99.0));
         self.gauge(cv, y + 63.6, "Krill", format!("{}", s.krill.len()), s.krill.len() as f64 / 80.0, (0.06, 99.0));
-        self.gauge(cv, y + 74.2, "Bugs", format!("{}", s.bugs.len()), s.bugs.len() as f64 / 75.0, (0.0, 99.0));
+        self.gauge(cv, y + 74.2, "Bugs", format!("{}", s.bugs.len()), s.bugs.len() as f64 / 112.0, (0.0, 99.0));
         y += 85.5 + spare * 0.1;
 
         // The last hundred days or so of every living thing.
@@ -1846,7 +1869,7 @@ impl App {
             ("Beetles", SKY, 30.0, |h| h.bugs.map(|b| b[0])),
             ("Fireflies", SAND, 30.0, |h| h.bugs.map(|b| b[1])),
             ("Krill", CORAL, 80.0, |h| Some(h.krill)),
-            ("Worms", ROSE, 30.0, |h| h.bugs.map(|b| b[2])),
+            ("Ants", ROSE, 60.0, |h| h.bugs.map(|b| b[2])),
         ];
         if points > 1 {
             let step = (n - 1) as f32 / (points - 1) as f32;
@@ -2149,7 +2172,7 @@ mod tests {
         for (dx, dy) in [(60.0, 60.0), (210.0, 60.0), (60.0, 105.0), (210.0, 105.0)] {
             click(&mut app, &mut cv, x + dx, y + dy);
         }
-        assert_eq!((app.sim.krill.len(), app.sim.bugs.len(), app.pearls), (5, 9, 1.0));
+        assert_eq!((app.sim.krill.len(), app.sim.bugs.len(), app.pearls), (5, 12, 1.0));
         assert!(app.sim.krill.iter().all(|k| k.placed) && app.sim.bugs.iter().all(|b| b.placed) && app.changed);
         for (a, b) in before.iter().zip(app.sim.totals()) {
             assert!((a - b).abs() < 1e-9);
@@ -2169,7 +2192,7 @@ mod tests {
         (0..60).for_each(|_| app.update(1.0 / 60.0));
         app.set_speed(0.0);
         // Every kind of egg has its own button.
-        for (kind, dx, dy) in [(Kind::Krill, 50.0, 177.0), (Kind::Beetle, 120.0, 177.0), (Kind::Firefly, 50.0, 195.0), (Kind::Worm, 120.0, 195.0)] {
+        for (kind, dx, dy) in [(Kind::Krill, 50.0, 177.0), (Kind::Beetle, 120.0, 177.0), (Kind::Firefly, 50.0, 195.0), (Kind::Ant, 120.0, 195.0)] {
             let (eggs, n) = (app.sim.eggs(kind), app.sim.krill.len() + app.sim.bugs.len());
             click(&mut app, &mut cv, 468.0 + dx, dy);
             assert!(eggs > app.sim.eggs(kind) && app.sim.krill.len() + app.sim.bugs.len() > n, "{kind:?} {eggs}");

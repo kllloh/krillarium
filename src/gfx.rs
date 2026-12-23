@@ -188,7 +188,7 @@ pub struct Frame {
     pub krill: Vec<Creature>,
     pub beetles: Vec<Creature>,
     pub fireflies: Vec<Creature>,
-    pub worms: Vec<Creature>,
+    pub ants: Vec<Creature>,
     /// Particles: in the room behind, under water, in the air, and in front.
     pub sparks: [Vec<Spark>; 4],
 }
@@ -335,7 +335,7 @@ impl Gfx {
             ib: ctx.new_buffer(BufferType::IndexBuffer, BufferUsage::Immutable, BufferSource::slice(&models::SQUARE_INDEX)),
             n: 6,
         };
-        let creatures = [models::krill(), models::beetle(), models::firefly(), models::worm()]
+        let creatures = [models::krill(), models::beetle(), models::firefly(), models::ant()]
             .map(|m| (upload(ctx, &m), ctx.new_buffer(BufferType::VertexBuffer, BufferUsage::Stream, BufferSource::empty::<Creature>(MAX_CREATURES))));
         let sparks = [0; 4].map(|_| ctx.new_buffer(BufferType::VertexBuffer, BufferUsage::Stream, BufferSource::empty::<Spark>(MAX_SPARKS)));
         let shapes = ctx.new_buffer(BufferType::VertexBuffer, BufferUsage::Stream, BufferSource::empty::<Shape>(MAX_SHAPES));
@@ -515,7 +515,7 @@ impl Gfx {
             flies,
         };
         let shadow = [self.shadow_map];
-        let herds = [&f.krill, &f.beetles, &f.fireflies, &f.worms];
+        let herds = [&f.krill, &f.beetles, &f.fireflies, &f.ants];
         for ((_, b), items) in self.creatures.iter().zip(herds) {
             if !items.is_empty() {
                 ctx.buffer_update(*b, BufferSource::slice(&items[..items.len().min(MAX_CREATURES)]));

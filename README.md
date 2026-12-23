@@ -15,11 +15,11 @@ Carbon, oxygen, nutrients and water are never created or destroyed. They only mo
 - Waste rots into nutrients, and rotting uses oxygen.
 - Warm water holds less oxygen and makes everything hungrier.
 - Beetles eat fallen litter. Fireflies sip from the ferns and glow after dark.
-- Worms turn litter into nutrients and loosen the soil, so land plants grow up to 15% faster. They need it damp.
+- Ants carry fallen litter to their nest and compost it into nutrients. Their tunnels loosen the soil, so land plants grow up to 15% faster. They dislike flooding and drought.
 
 ### Through their eyes
 
-Click an animal and press **See through its eyes**, or press **POV** to start with one that is awake. Swim under the mirror of the pond's surface, walk among the ferns as a beetle, fly at night as a firefly, or follow a worm along its tunnels. Drag to look around and scroll to widen or narrow the view. The eyes blink, and they droop when the animal sleeps.
+Click an animal and press **See through its eyes**, or press **POV** to start with one that is awake. Swim under the mirror of the pond's surface, walk among the ferns as a beetle, fly at night as a firefly, or follow an ant through its tunnels. Drag to look around and scroll to widen or narrow the view. The eyes blink, and they droop when the animal sleeps.
 
 ### Pearls and the shop
 
@@ -45,7 +45,7 @@ A healthy tank earns pearls: 8 a day while thriving, 4 while stable and 2 while 
 
 Choose a curio, then click a spot for it, on land or under water. It snaps to the nearest place with room. Click it again later to move it or remove it for a full refund. Krill swim round the solid ones. Decorations do not change the ecosystem; upgrades do.
 
-The **Animals** page restocks the globe: 5 krill for 10 pearls, or 3 beetles, 3 fireflies or 3 worms for 8. The same weight of dead matter goes out as they come in, so the totals still hold. If the pond falls silent, buying krill can start it again.
+The **Animals** page restocks the globe: 5 krill for 10 pearls, or 3 beetles, 3 fireflies or 6 ants for 8. The same weight of dead matter goes out as they come in, so the totals still hold. If the pond falls silent, buying krill can start it again.
 
 ### Personality, mood and treats
 
@@ -62,7 +62,7 @@ Give one from an animal's card, or buy it on the **Supplies** page and click an 
 
 ### Eggs
 
-Krill, beetles, fireflies and worms all leave resting eggs as they breed. Each kind has its own button showing how many are waiting.
+Krill, beetles, fireflies and ants all leave resting eggs as they breed. Each kind has its own button showing how many are waiting.
 
 ### Evolution
 
@@ -72,7 +72,7 @@ Every animal inherits three traits from its parents, with small random changes. 
 | --- | --- | --- |
 | Likes | Everyone | Favourite temperature, up to 7C either side of the wild kind's |
 | Gills | Krill | Breathes thinner water |
-| Hardy | Insects, worms | Stands flood better, and cold (insects) or drought (worms) |
+| Hardy | Insects | Stands flood better, and cold (beetles, fireflies) or drought (ants) |
 | Thrift | Animals, waterweed | Gets by on less food |
 | Shade | Plants | Grows in dim light |
 | Dry | Moss, ferns | Needs less water |
@@ -95,17 +95,19 @@ Plants follow the ground: flooded ferns go and new ones root on dry earth, and w
 
 ### Day and night
 
-Krill and beetles are up by day and sleep at night. Krill sink towards the bottom and close their eyes; beetles tuck in by a fern. Worms sleep in their burrows. Fireflies sleep on the fronds by day and fly after dark. Put a castle on dry land and most of the beetles and fireflies will go in through its gate to sleep; its card counts who is inside. Each animal keeps slightly different hours, set by the lamp's day length, and its card says when it next sleeps or wakes. Tapping the glass wakes whoever is near. At 8x the nights pass too quickly to sleep, so everyone stays up. Sleep is for show: it does not change how much an animal eats.
+Krill and beetles are up by day and sleep at night. Krill sink towards the bottom and close their eyes; beetles tuck in by a fern. Ants sleep in their nest. Fireflies sleep on the fronds by day and fly after dark. Put a castle on dry land and most of the beetles and fireflies will go in through its gate to sleep; its card counts who is inside. Each animal keeps slightly different hours, set by the lamp's day length, and its card says when it next sleeps or wakes. Tapping the glass wakes whoever is near. At 8x the nights pass too quickly to sleep, so everyone stays up. Sleep is for show: it does not change how much an animal eats.
 
 ### Seasons
 
 A year lasts 48 days, 12 for each season, and it all happens outside the glass. Blossom, sunshine, falling leaves and snow pass through the room, snow settles on the lid, and the music changes. The globe is sealed, so nothing inside goes by the season.
 
-### Worms
+### Ants
 
-Worms live in the bank. Some come up to the surface and go under again to feed, to sleep, or when the soil is dry. Others tunnel right against the glass: turn the globe round to the soil side to watch them.
+The ants live in a nest in the bank, dug right against the glass. Turn the globe round to the soil side to watch it; hatching or buying ants turns it for you. Anthills mark the ways in.
 
-They leave tunnels and furrows behind them. Water fills these from the bottom up as the soil gets wetter, so more Mist floods more tunnels. Old ones slowly crumble.
+By day workers walk out along trails to the ferns and mushrooms, cut a piece of fallen leaf, and carry it home to a store room. There it is composted and its nutrients go back into the soil. An ant's card shows how much the whole nest gives back each day. Other rooms hold the queen, the eggs and sleeping ants. A bigger colony digs more tunnels, up to 23, and without ants they slowly crumble.
+
+Sodden soil floods the nest from the bottom up, and the ants move to higher rooms. An ornament on an anthill closes that door. If every door is covered, or the ground is dug away, the colony moves and starts again.
 
 ### Plants
 
@@ -122,11 +124,11 @@ The bank grows male fern, plantain lily, horsetail, foxglove, pitcher plant and 
 | Minerals | Releases nutrients from stone. |
 | Skim | Buries a third of the algae on land. |
 | Prune | Cuts plants back and frees their nutrients. |
-| Krill, Beetle, Firefly and Worm eggs | Wake up to 8 krill or 4 of the others. This is your second chance after a crash. |
+| Krill, Beetle, Firefly and Ant eggs | Wake up to 8 krill or 4 of the others. This is your second chance after a crash. |
 
-Click any krill, insect, worm, fern, waterweed, flower, mushroom or patch of moss to open its card: health, food, size, age and what it needs. Every animal has a Roman name that it keeps for life. The card follows it until you close it or it dies. Plants of one kind share their health and growth, and differ in size.
+Click any krill, insect, fern, waterweed, flower, mushroom or patch of moss to open its card: health, food, size, age and what it needs. Every animal has a Roman name that it keeps for life. The card follows it until you close it or it dies. Plants of one kind share their health and growth, and differ in size.
 
-Tap bare glass or open water to startle whatever is near. Hover over any control for a hint. The graph shows krill, algae, plants, beetles, fireflies and worms, each on its own scale.
+Tap bare glass or open water to startle whatever is near. Hover over any control for a hint. The graph shows krill, algae, plants, beetles, fireflies and ants, each on its own scale.
 
 | Input | What it does |
 | --- | --- |
@@ -189,6 +191,7 @@ If a computer cannot keep up, the game lowers the resolution of the picture, but
 | `src/shaders.rs` | Lighting, water, glass and particle drawings |
 | `src/gfx.rs` | Draws each frame on the graphics card |
 | `src/audio.rs` | The sound generator |
+| `src/nest.rs` | The plan of the ants' nest |
 | `src/pov.rs` | The camera that rides on an animal |
 | `src/canvas.rs` | Panel shapes, colours and lettering |
 | `src/save.rs`, `docs/save.js` | Where the saved tank is kept |

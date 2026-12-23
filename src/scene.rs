@@ -5,10 +5,11 @@
 
 use crate::burrows::Burrows;
 use crate::gfx::{Creature, Eye, Frame, Look, Spark, RIGHT as AHEAD};
+use crate::nest::{to_creature, Nest, Use, EDGES};
 use crate::land::{noise, smooth, to_globe, Land, C, CZ, R, RZ, SPAN, Stone};
 use crate::shop::{Item, Trinket};
 use crate::genes::Genes;
-use crate::sim::{Bug, BugKind, Krill, Rng, Sim};
+use crate::sim::{Bug, BugKind, Errand, Krill, Rng, Sim};
 use crate::species::{self, Form};
 use crate::stats::Subject;
 use crate::temper::{Nature, Temper, Treat};
@@ -102,6 +103,13 @@ pub struct Scene {
     pub burrows: Burrows,
     /// How high water stands in the tunnels.
     flood: f32,
+    /// How many of the nest's tunnels are dug, and which was last seen to.
+    pub dug: f32,
+    tidy: usize,
+    /// Where the nest was when last looked at.
+    nest_was: Option<f32>,
+    /// How much litter there is to collect.
+    scraps: f32,
     /// The pond's surface when last looked at, in creature space.
     pond_top: f32,
     morsels: Vec<Morsel>,
@@ -140,6 +148,10 @@ impl Scene {
             land: Land::new(seed),
             burrows: Burrows::default(),
             flood: -0.4,
+            dug: 14.0,
+            tidy: 0,
+            nest_was: None,
+            scraps: 0.0,
             pond_top: 108.0,
             morsels: vec![],
             motes: vec![],
@@ -240,8 +252,8 @@ impl Scene {
             Subject::Bug(id) => {
                 let b = sim.bugs.iter().find(|b| b.lifespan == id && b.placed)?;
                 let p = to_globe(b.pos);
-                let d = if b.kind == BugKind::Worm { facing(id) * worm_size(b) * 0.4 } else { Vec3::ZERO };
-                (p - d, p + d, if b.kind == BugKind::Worm { 0.020 } else { 0.034 })
+                let d = if b.kind == BugKind::Ant { facing(id) * ant_size(b) * 0.3 } else { Vec3::ZERO };
+                (p - d, p + d, if b.kind == BugKind::Ant { 0.018 } else { 0.034 })
             }
             Subject::Fern(i) => {
                 let (q, form) = (l.ferns[i].0, species::bank(l.ferns[i].0));
@@ -331,9 +343,9 @@ impl Scene {
             (1..20).map(|i| p + self.eye.view * (0.03 + i as f32 * 0.03)).take_while(|q| q.length() < 1.0).any(|q| self.floor(q) > q.y + 0.01)
         };
         let l = &self.land;
-        // Worms under the bank cannot be seen, so they cannot be picked.
-        let in_sight = |b: &Bug| at_glass(to_globe(b.pos)) || b.pos[2] > l.h(b.pos[0], b.pos[1]) - 0.016 * RZ;
-        let animals = sim.krill.iter().map(|k| Subject::Krill(k.lifespan)).chain(sim.bugs.iter().filter(|b| b.kind != BugKind::Worm || in_sight(b)).map(|b| Subject::Bug(b.lifespan))).filter(|_| alive);
+        // Ants under the bank cannot be seen, so they cannot be picked.
+        let in_sight = |b: &Bug| at_glass(to_globe(b.pos)) || !b.errand.below;
+        let animals = sim.krill.iter().map(|k| Subject::Krill(k.lifespan)).chain(sim.bugs.iter().filter(|b| b.kind != BugKind::Ant || in_sight(b)).map(|b| Subject::Bug(b.lifespan))).filter(|_| alive);
         let small = (0..l.shrooms.len()).map(Subject::Shroom).chain((0..l.flowers.len()).map(Subject::Flower));
         let plants = (0..l.ferns.len()).map(Subject::Fern).chain((0..l.weeds.len()).map(Subject::Weed));
         // Small things get a little extra room for fingers.
@@ -517,7 +529,7 @@ impl Scene {
             let guest = if m.wet {
                 sim.krill.iter().find(|k| near(k.pos, k.placed && k.sleep < 0.4) && eager(k.temper.buzz.abs())).map(|k| k.lifespan)
             } else {
-                sim.bugs.iter().find(|b| near(b.pos, b.placed && b.sleep < 0.4) && eager(b.temper.buzz.abs())).map(|b| b.lifespan)
+                sim.bugs.iter().find(|b| near(b.pos, b.placed && !b.errand.below && b.sleep < 0.4) && eager(b.temper.buzz.abs())).map(|b| b.lifespan)
             };
             if let Some(id) = guest.filter(|_| m.age > 0.6) {
                 // One mouthful at a time, so that others get their share.
@@ -654,26 +666,52 @@ impl Scene {
             k.sleep = if k.placed { k.sleep + (goal - k.sleep).clamp(-dt * 0.7, dt * 0.5) } else { goal };
             self.swim(k, level, gasping, dt, &mut rng);
         }
-        let parched = sim.moisture() < 0.3;
+        self.scraps = sim.litter as f32;
+        let site = self.land.nest.as_ref().map(|n| n.angle);
+        if site != self.nest_was {
+            // The nest has had to move: everyone out, and start again.
+            if self.nest_was.is_some() {
+                self.dug = 3.0;
+                sim.bugs.iter_mut().for_each(|b| b.errand = Errand::default());
+            }
+            self.nest_was = site;
+        }
+        if let Some(n) = &self.land.nest {
+            self.dug = self.dug.max(n.front().1 as f32);
+        }
+        if self.time <= dt * 1.5 {
+            // What was dug before is there from the start.
+            if let Some(n) = self.land.nest.clone() {
+                (0..self.dug as usize).for_each(|e| self.open_up(&n, e));
+            }
+        }
         // Cold makes insects sluggish.
         let vigour = ((sim.temp as f32 - 6.0) / 14.0).clamp(0.15, 1.2);
         let beds: Vec<bool> = sim.bugs.iter().map(|b| naps && (sim.bedtime(b.kind == BugKind::Firefly, b.lifespan) || b.temper.buzz < -0.45)).collect();
         for (b, bed) in sim.bugs.iter_mut().zip(beds) {
-            self.roam(b, level, vigour, bed, parched, dt, &mut rng);
-            if b.kind == BugKind::Worm && b.placed && b.sleep < 0.5 {
+            let loaded = b.errand.load && b.errand.below;
+            self.roam(b, level, vigour, bed, dt, &mut rng);
+            if b.kind == BugKind::Ant && b.placed {
                 let p = to_globe(b.pos);
-                if at_glass(p) {
-                    self.burrows.dig_glass(p + Vec3::Y * 0.008, 0.0125);
-                } else {
-                    self.burrows.dig_top(vec2(p.x, p.z), 0.011);
+                if !b.errand.below && b.sleep < 0.5 {
+                    self.burrows.dig_top(vec2(p.x, p.z), 0.0075);
+                }
+                if loaded && !b.errand.load && at_glass(p) {
+                    // The leaf is broken up, and its goodness goes into the soil.
+                    for i in 0..4 {
+                        let v = vec3(rng.range(-0.02, 0.02), rng.range(0.012, 0.04), rng.range(-0.02, 0.02));
+                        let color = tint([0xe9c46a, 0x9fc08a][i % 2], 1.0);
+                        self.add(Mote { look: Look::Star, v, size: 0.007, grow: 0.007, life: 1.6, color, ..mote(Way::Drift, p.normalize() * 0.990) });
+                    }
                 }
             }
         }
+        self.dig(sim, dt);
         self.burrows.crumble(dt);
-        // Damp soil fills the tunnels, from the bottom up.
+        // Sodden soil fills the tunnels, from the bottom up.
         let damp = sim.moisture() as f32;
         let full = Self::level_y(sim);
-        let want = -0.70 + (full + 0.70) * smooth(0.22, 0.66, damp) + 0.34 * smooth(0.42, 0.92, damp);
+        let want = -0.70 + (full + 0.70) * smooth(0.52, 0.90, damp) + 0.34 * smooth(0.76, 0.96, damp);
         self.flood += (want - self.flood).clamp(-dt * 0.05, dt * 0.05);
         if self.time <= dt * 1.5 {
             self.flood = want;
@@ -806,11 +844,21 @@ impl Scene {
         k.pos[2] = k.pos[2].min(level - 0.5);
     }
 
-    fn roam(&self, b: &mut Bug, level: f32, vigour: f32, bedtime: bool, parched: bool, dt: f32, rng: &mut Rng) {
+    fn roam(&self, b: &mut Bug, level: f32, vigour: f32, bedtime: bool, dt: f32, rng: &mut Rng) {
         let flies = b.kind == BugKind::Firefly;
-        let worm = b.kind == BugKind::Worm;
-        if worm && (b.lifespan * 3.7).fract() < 0.45 && self.burrow(b, vigour, bedtime, dt, rng) {
-            return;
+        let ant = b.kind == BugKind::Ant;
+        if let Some(nest) = self.land.nest.as_ref().filter(|_| ant) {
+            if !b.placed {
+                // New ants start out in the nest.
+                let open: Vec<usize> = Nest::rooms().filter(|r| Nest::open(*r, self.dug as usize) && self.dry(nest, *r)).collect();
+                let room = open.get((rng.f() * open.len() as f32) as usize).copied().unwrap_or(nest.front().0);
+                b.errand = Errand { below: true, from: room, goal: room, wait: rng.range(0.0, 4.0), ..Default::default() };
+                b.pos = to_creature(nest.room(room));
+                b.placed = true;
+            }
+            if b.errand.below {
+                return self.tunnel(b, nest, vigour, bedtime, dt, rng);
+            }
         }
         let free = |p: [f32; 3]| {
             let g = self.land.h(p[0], p[1]);
@@ -838,7 +886,7 @@ impl Scene {
         // Beetles walk a little, then stop to chew.
         let sleep = b.sleep.max(0.0);
         let spirit = spirited(&b.temper, Nature::of(b.lifespan));
-        let pace = vigour * spirit * if flies { 14.0 } else if worm { 3.4 } else if noise(own, b.phase * 0.4) > 0.45 { 5.0 } else { 0.0 };
+        let pace = vigour * spirit * if flies { 14.0 } else if ant { 6.0 } else if noise(own, b.phase * 0.4) > 0.45 { 5.0 } else { 0.0 };
         b.phase += dt * vigour * (1.0 - sleep);
         let mut want = [a.cos() * pace, a.sin() * pace, 0.0];
         if flies {
@@ -850,20 +898,27 @@ impl Scene {
                 want[1] -= 3.0;
             }
         }
+        if let Some(nest) = self.land.nest.as_ref().filter(|_| ant) {
+            let way = self.errand(b, nest, bedtime && b.sleep >= 0.0, dt, rng);
+            if b.errand.below {
+                return;
+            }
+            let pace = 6.2 * vigour * spirit.clamp(0.6, 1.6) * if b.errand.load { 0.8 } else { 1.0 };
+            want = [way.x * pace, way.y * pace, 0.0];
+        }
         let treat = self.smell(b.pos, false).filter(|_| sleep < 0.3);
         if let Some(s) = treat {
             let d = [s[0] - b.pos[0], s[1] - b.pos[1], s[2] + 6.0 - b.pos[2]];
             let far = d[0].hypot(d[1]).max(1.0);
-            let pace = (far * 1.8).min(if flies { 24.0 } else if worm { 7.0 } else { 13.0 }) * vigour;
+            let pace = (far * 1.8).min(if flies { 24.0 } else if ant { 9.0 } else { 13.0 }) * vigour;
             want = [d[0] / far * pace, d[1] / far * pace, if flies { d[2] * 1.2 } else { 0.0 }];
         }
         let mut goal = 0.0;
         let mut drowse = 0.5;
         if treat.is_some() && b.sleep <= 0.0 {
             // Nothing puts off bedtime like a treat.
-        } else if bedtime && b.sleep >= 0.0 && worm {
-            goal = 1.0;
-            want = [0.0; 3];
+        } else if ant && self.land.nest.is_some() {
+            // It sleeps when it gets home.
         } else if bedtime && b.sleep >= 0.0 {
             // Off to bed: in a castle if there is one, or else beetles go under
             // the nearest fern and fireflies up on one.
@@ -880,7 +935,7 @@ impl Scene {
         }
         b.sleep += (goal - b.sleep).clamp(-dt * 0.7, dt * drowse);
         for i in 0..3 {
-            b.vel[i] += (want[i] - b.vel[i]) * (dt * 2.5).min(1.0);
+            b.vel[i] += (want[i] - b.vel[i]) * (dt * if ant { 6.0 } else { 2.5 }).min(1.0);
         }
         for i in 0..if flies { 3 } else { 2 } {
             let mut p = b.pos;
@@ -890,6 +945,9 @@ impl Scene {
             } else {
                 b.vel[i] *= -0.8;
                 b.phase += 0.15;
+                if b.errand.swerve.abs() < 0.3 {
+                    b.errand.swerve = if rng.f() < 0.5 { 1.7 } else { -1.7 };
+                }
             }
         }
         // Something has just been set down on it: scramble clear.
@@ -919,80 +977,169 @@ impl Scene {
         }
         if !flies {
             let g = self.land.h(b.pos[0], b.pos[1]).max(level - 2.0);
-            // Worms go under to sleep, to keep damp, and now and then to feed.
-            let under = worm && (sleep > 0.3 || parched || noise(own, self.time * 0.05) > 0.62);
-            let g = if under { g - 0.036 * RZ } else { g };
-            b.pos[2] += (g - b.pos[2]) * (dt * if worm { 1.4 } else { 8.0 }).min(1.0);
+            b.pos[2] += (g - b.pos[2]) * (dt * 8.0).min(1.0);
         } else if b.pos[2] < level + 4.0 {
             b.pos[2] += dt * 20.0; // the pond has risen beneath it
         }
     }
 
-    /// A worm in the soil against the glass. False if it has to live elsewhere.
-    fn burrow(&self, b: &mut Bug, vigour: f32, bedtime: bool, dt: f32, rng: &mut Rng) -> bool {
-        const PANE: f32 = 0.984;
-        let spot = |a: f32, y: f32| {
-            let r = (PANE * PANE - y * y).max(0.0).sqrt();
-            vec3(a.cos() * r, y, a.sin() * r)
+    /// Is this room of the nest free of water?
+    fn dry(&self, nest: &Nest, room: usize) -> bool {
+        nest.room(room).y > self.flood + 0.012
+    }
+    /// An ant in its nest, walking from room to room along the tunnels.
+    fn tunnel(&self, b: &mut Bug, nest: &Nest, vigour: f32, bedtime: bool, dt: f32, rng: &mut Rng) {
+        let dug = self.dug as usize;
+        let dry = |r: usize| self.dry(nest, r);
+        let e = &mut b.errand;
+        // Any open room of one kind, or else a door.
+        let some = |rng: &mut Rng, good: &dyn Fn(Use) -> bool| {
+            let fit = |r: usize| Nest::kind(r) != Use::Door || nest.exit(r);
+            let all: Vec<usize> = Nest::rooms().filter(|r| Nest::open(*r, dug) && good(Nest::kind(*r)) && fit(*r) && dry(*r)).collect();
+            all.get((rng.f() * all.len() as f32) as usize).copied().unwrap_or(nest.front().0)
         };
-        let top = |p: Vec3| self.land.base(vec2(p.x, p.z));
-        let soil = |p: Vec3| self.land.field(vec2(p.x, p.z)) < 0.42 && p.y < top(p) - 0.045 && p.y > -0.68;
-        let keep = |b: &mut Bug, p: Vec3| b.pos = [p.x * R + C, p.z * R + C, p.y * RZ + CZ];
-        let here = to_globe(b.pos);
-        if !b.placed || !at_glass(here) {
-            if b.placed {
-                return false; // it settled for the surface
+        let door = |k: Use| k == Use::Door;
+        let bed = bedtime && b.sleep >= 0.0;
+        let snug = bed && e.edge.is_none() && e.from == e.goal && dry(e.from) && !door(Nest::kind(e.from));
+        b.sleep += (snug as u8 as f32 - b.sleep).clamp(-dt * 0.7, dt * 0.5);
+        let awake = 1.0 - b.sleep.max(0.0);
+        let pace = 0.052 * vigour * spirited(&b.temper, Nature::of(b.lifespan)).clamp(0.6, 1.6) * if e.load { 0.8 } else { 1.0 };
+        if let Some(edge) = e.edge {
+            let (first, _) = Nest::ends(edge);
+            let back = first != e.from;
+            let place = |t: f32| nest.along(edge, if back { 1.0 - t } else { t });
+            e.along = (e.along + pace * awake * dt / nest.length(edge).max(0.02)).min(1.0);
+            b.phase += dt * vigour * awake;
+            let (here, next) = (place(e.along), place((e.along + 0.08).min(1.0)));
+            let was = place((e.along - 0.08).max(0.0));
+            let d = (next - was).normalize_or_zero() * 5.0;
+            b.vel = [d.x, d.z, d.y / TILT];
+            // The smallest wobble, so that a file of ants is not a line.
+            b.pos = to_creature(here + Vec3::Y * 0.0025 * (b.lifespan as f32 * 9.0).sin());
+            if e.along >= 1.0 {
+                (e.from, e.edge, e.along) = (Nest::other(edge, e.from), None, 0.0);
             }
-            for _ in 0..60 {
-                let a = rng.f() * TAU;
-                let p = spot(a, top(vec3(a.cos(), 0.0, a.sin()) * 0.95) - rng.range(0.06, 0.28));
-                if soil(p) {
-                    keep(b, p);
-                    b.placed = true;
-                    return true;
+            return;
+        }
+        if snug || b.sleep > 0.3 {
+            return;
+        }
+        e.wait -= dt * vigour;
+        if e.from == e.goal && e.wait <= 0.0 {
+            if nest.exit(e.from) && !bed && !e.load {
+                // Out into the open, to a plant it knows.
+                (e.below, e.out) = (false, 0.0);
+                let q = self.forage(nest.room(e.from), rng);
+                e.aim = [q.x, q.y];
+                return;
+            }
+            e.load = false;
+            e.wait = rng.range(0.8, 3.0);
+            e.goal = if bed {
+                some(rng, &|k| matches!(k, Use::Rest | Use::Store | Use::Nursery))
+            } else if self.scraps > 0.25 && rng.f() < 0.65 {
+                some(rng, &door)
+            } else {
+                some(rng, &|k| k != Use::Turning)
+            };
+        } else if bed && door(Nest::kind(e.goal)) || !dry(e.goal) {
+            e.goal = some(rng, &|k| !matches!(k, Use::Turning | Use::Door));
+        } else if e.from != e.goal {
+            e.edge = Nest::way(e.from, e.goal, dug, dry).or_else(|| Nest::way(e.from, e.goal, dug, |_| true));
+            if e.edge.is_none() {
+                e.goal = e.from;
+            }
+        }
+    }
+    /// Where an ant goes to look for fallen leaves: near a plant, mostly one
+    /// close to its door, so that trails form.
+    fn forage(&self, door: Vec3, rng: &mut Rng) -> Vec2 {
+        let from = vec2(door.x, door.z);
+        let mut near: Vec<Vec2> = self.land.ferns.iter().map(|f| f.0).chain(self.land.shrooms.iter().copied()).filter(|q| q.distance(from) > 0.09).collect();
+        near.sort_by(|a, b| a.distance(from).total_cmp(&b.distance(from)));
+        near.truncate(6);
+        let q = near.get((rng.f() * near.len() as f32) as usize).copied().unwrap_or(from * 0.7);
+        let off = Vec2::from_angle(rng.f() * TAU) * rng.range(0.035, 0.07);
+        q + off
+    }
+    /// The way an ant out in the open wants to walk. It goes to its plant, picks
+    /// up a piece of leaf, and takes it home; at a door it goes below.
+    fn errand(&self, b: &mut Bug, nest: &Nest, bedtime: bool, dt: f32, rng: &mut Rng) -> Vec2 {
+        let here = vec2((b.pos[0] - C) / R, (b.pos[1] - C) / R);
+        let (room, at) = nest.doors().filter(|(r, _)| Nest::open(*r, self.dug as usize)).min_by(|a, b| vec2(a.1.x, a.1.z).distance(here).total_cmp(&vec2(b.1.x, b.1.z).distance(here))).unwrap();
+        let e = &mut b.errand;
+        e.out += dt;
+        // Home with a leaf, to bed, or because it cannot find its plant.
+        let home = e.load || bedtime || e.out > 50.0;
+        let aim = if home { vec2(at.x, at.z) } else { vec2(e.aim[0], e.aim[1]) };
+        let d = aim - here;
+        if home && (d.length() < 0.014 || e.out > 110.0) {
+            *e = Errand { below: true, from: room, goal: room, load: e.load, wait: 0.0, ..Default::default() };
+            if e.load {
+                let dug = self.dug as usize;
+                let all: Vec<usize> = Nest::rooms().filter(|r| Nest::open(*r, dug) && Nest::kind(*r) == Use::Store && self.dry(nest, *r)).collect();
+                e.goal = all.get((rng.f() * all.len() as f32) as usize).copied().unwrap_or(room);
+            }
+            return Vec2::ZERO;
+        }
+        if !home && d.length() < 0.016 {
+            if self.scraps > 0.2 {
+                e.load = true;
+            } else {
+                let q = self.forage(at, rng);
+                e.aim = [q.x, q.y];
+            }
+        }
+        // Weave a little, and go round what is in the way.
+        e.swerve -= e.swerve * (dt * 0.9).min(1.0);
+        let weave = (b.phase * 1.3 + b.lifespan as f32 * 9.0).sin() * 0.35 * smooth(0.03, 0.12, d.length());
+        d.normalize_or_zero().rotate(Vec2::from_angle(weave + e.swerve))
+    }
+    /// The ants dig more of the nest, and keep open what there is.
+    fn dig(&mut self, sim: &Sim, dt: f32) {
+        let ants = sim.bugs.iter().filter(|b| b.kind == BugKind::Ant).count() as f32;
+        let Some(nest) = self.land.nest.clone() else { return };
+        let most = if ants == 0.0 { 0.0 } else { (5.0 + ants).min(EDGES as f32) };
+        let step = if self.dug < most { ants.sqrt() * 0.022 } else { -0.02 };
+        self.dug = (self.dug + step * dt).clamp(nest.front().1 as f32, most.max(self.dug));
+        if ants == 0.0 {
+            return;
+        }
+        // One tunnel at a time is enough, as they close so slowly.
+        self.tidy = (self.tidy + 1) % (self.dug as usize + 1);
+        self.open_up(&nest, self.tidy);
+    }
+    fn open_up(&mut self, nest: &Nest, edge: usize) {
+        if edge >= EDGES {
+            return;
+        }
+        let done = (self.dug - edge as f32).clamp(0.0, 1.0);
+        let steps = (nest.length(edge) / 0.007).ceil() as usize;
+        for i in 0..=(steps as f32 * done) as usize {
+            let p = nest.along(edge, i as f32 / steps as f32);
+            if at_glass(p) {
+                self.burrows.dig_glass(p + Vec3::Y * 0.006, 0.0115 + 0.0025 * noise(i as f32 * 0.4, edge as f32 * 7.0));
+            }
+        }
+        if done >= 1.0 {
+            let (a, b) = Nest::ends(edge);
+            for (room, r) in [(a, Nest::size(a)), (b, Nest::size(b))].into_iter().filter(|r| r.1 > 0.0) {
+                // A low vault: flat below, round above.
+                let p = nest.room(room);
+                let along = vec3(-p.z, 0.0, p.x).normalize();
+                for i in -4..=4 {
+                    let k = i as f32 / 4.0;
+                    let tall = r * 0.62 * (1.0 - 0.55 * k * k);
+                    self.burrows.dig_glass(p + along * k * r * 1.25 + Vec3::Y * (tall - 0.008), tall.max(0.010));
                 }
             }
-            return false;
         }
-        let own = b.lifespan as f32;
-        let goal = (bedtime && b.sleep >= 0.0) as u8 as f32;
-        b.sleep += (goal - b.sleep).clamp(-dt * 0.7, dt * 0.5);
-        let awake = 1.0 - b.sleep.max(0.0);
-        // It tunnels for a while, then rests and eats.
-        let go = smooth(0.30, 0.45, noise(own * 3.0, self.time * 0.10)) * awake * vigour;
-        b.phase += dt * (0.4 + 2.0 * go);
-        let a = here.z.atan2(here.x);
-        let along = vec2(-a.sin(), a.cos());
-        let mut way = if vec2(b.vel[0], b.vel[1]).dot(along) >= 0.0 { 1.0 } else { -1.0 };
-        let climb = (noise(own * 5.0, self.time * 0.07) - 0.5) * 2.4;
-        let r = vec2(here.x, here.z).length().max(0.2);
-        let speed = 0.034;
-        let mut next = spot(a + way * go * speed * dt / r, here.y + climb * go * speed * dt);
-        if !soil(next) {
-            // Turn round at the sand, and keep between the roots and the stones.
-            let deep = top(here) - 0.15;
-            let level = spot(a, here.y + (deep - here.y).clamp(-1.0, 1.0) * (dt * 1.5).min(1.0));
-            if self.land.field(vec2(next.x, next.z)) >= 0.42 {
-                way = -way;
-            }
-            let sand = |p: Vec3, most: f32| self.land.field(vec2(p.x, p.z)) >= most;
-            if sand(here, 0.46) {
-                // Its home has been dug away or flooded, so it finds another.
-                b.placed = false;
-                return self.burrow(b, vigour, bedtime, dt, rng);
-            }
-            next = if sand(level, 0.44) { here } else { level };
-        }
-        keep(b, next);
-        // Which way it is heading, for the model to follow.
-        b.vel = [along.x * way * 4.0, along.y * way * 4.0, climb * 4.0];
-        true
     }
 
     /// The castle an insect has chosen as its bedroom, and its gate.
     fn lodging(&self, b: &Bug) -> Option<(usize, Vec2)> {
         let own = (b.lifespan * 5.3).fract();
-        if b.kind == BugKind::Worm || own > 0.75 {
+        if b.kind == BugKind::Ant || own > 0.75 {
             return None; // some like to sleep rough
         }
         let dry = |t: &Trinket| t.item == Item::Castle && self.land.base(t.at) > (self.pond_top - CZ) / RZ;
@@ -1046,7 +1193,7 @@ impl Scene {
     /// Ease each creature's heading towards the way it is moving.
     fn turn_heads(&mut self, sim: &Sim, dt: f32) {
         let old = std::mem::take(&mut self.facing);
-        let all = sim.krill.iter().map(|k| (k.lifespan, k.vel, 0.6)).chain(sim.bugs.iter().map(|b| (b.lifespan, b.vel, 0.25)));
+        let all = sim.krill.iter().map(|k| (k.lifespan, k.vel, 0.6)).chain(sim.bugs.iter().map(|b| (b.lifespan, b.vel, if b.errand.below { TILT } else { 0.25 })));
         for (n, (id, v, steep)) in all.enumerate() {
             let v = vec3(v[0], v[2] * steep, v[1]);
             // Usually the list has not changed, so look in the same place first.
@@ -1061,7 +1208,8 @@ impl Scene {
                     (w + (v - w) * (dt * 5.0).min(1.0)).try_normalize().unwrap_or(v)
                 }
             };
-            let flat = vec2(now.x, now.z).length().max(0.35);
+            // Ants climb their tunnels as steeply as they like.
+            let flat = if steep == TILT { 9.0 } else { vec2(now.x, now.z).length().max(0.35) };
             self.facing.push((id, vec3(now.x, now.y.clamp(-flat * 0.7, flat * 0.7), now.z).normalize()));
         }
     }
@@ -1331,7 +1479,7 @@ impl Scene {
             let p = to_globe(b.pos);
             let nap = b.sleep.max(0.0);
             let lids = self.lids(b.lifespan, nap);
-            let mut grown = 0.7 + 0.3 * smooth(0.05, 0.22, b.mass as f32);
+            let mut grown = 0.7 + 0.3 * smooth(0.05, 0.22, (b.mass / b.kind.scale()) as f32);
             let mut p = p;
             if let Some((i, gate, k)) = self.indoors(b) {
                 // It walks in through the gate and is lost to sight.
@@ -1342,9 +1490,13 @@ impl Scene {
                 }
                 grown *= 1.0 - 0.6 * k;
             }
-            if b.kind == BugKind::Worm {
+            if b.kind == BugKind::Ant {
                 let pane = at_glass(p);
-                f.worms.push(Creature { pos: [p.x, p.y, p.z, worm_size(b)], dir: [d.x, d.y * if pane { 1.0 } else { 0.5 }, d.z, b.phase], tint: [1.0 - smooth(0.2, 0.75, b.health as f32), 4.0 + 0.45 * hue(&b.genes), pane as u8 as f32, lids] });
+                if pane || !b.errand.below {
+                    // On a slope it leans with the ground.
+                    let d = if pane { d } else { d - self.land.slope(vec2(p.x, p.z)) * d.dot(self.land.slope(vec2(p.x, p.z))) };
+                    f.ants.push(Creature { pos: [p.x, p.y, p.z, ant_size(b)], dir: [d.x, d.y, d.z, b.phase], tint: [1.0 - smooth(0.2, 0.75, b.health as f32), 4.0 + 0.45 * hue(&b.genes), b.errand.load as u8 as f32, lids] });
+                }
             } else if b.kind == BugKind::Beetle {
                 f.beetles.push(Creature { pos: [p.x, p.y - 0.002, p.z, 0.062 * grown], dir: [d.x, 0.0, d.z, b.phase], tint: [0.0, 1.0, hue(&b.genes), lids] });
             } else {
@@ -1358,6 +1510,7 @@ impl Scene {
                 }
             }
         }
+        self.furnish(sim, &mut f);
         // Only a few can light their surroundings: the brightest.
         f.flies.sort_by(|a, b| b.w.total_cmp(&a.w));
 
@@ -1400,6 +1553,46 @@ impl Scene {
         f
     }
 
+    /// What is kept in the nest: the queen, her eggs, and leaves being composted.
+    fn furnish(&self, sim: &Sim, f: &mut Frame) {
+        let Some(nest) = &self.land.nest else { return };
+        let ants = sim.bugs.iter().filter(|b| b.kind == BugKind::Ant).count();
+        let open = |r: usize| Nest::open(r, self.dug as usize) && self.dry(nest, r);
+        // A little nearer than the ants, so that nothing is lost in the earth.
+        let lay = |room: usize, u: f32, up: f32| {
+            let p = nest.room(room);
+            let along = vec3(-p.z, 0.0, p.x).normalize();
+            (p + along * u * Nest::size(room) * 1.1 + Vec3::Y * (up - 0.006)).normalize() * 1.001
+        };
+        for room in Nest::rooms().filter(|r| open(*r) && ants > 0) {
+            match Nest::kind(room) {
+                Use::Store => {
+                    let n = ((self.scraps * 1.6) as usize + 2).min(9);
+                    for i in 0..n {
+                        let k = room * 16 + i;
+                        let color = tint([0x86a86b, 0xa9a25c, 0x9a7a4c][i % 3], 1.0);
+                        let at = lay(room, pick(k, 1) * 1.5 - 0.75, 0.003 + 0.009 * pick(k, 2) * (n as f32 / 9.0));
+                        f.sparks[2].push(Spark::new(Look::Leaf, at, 0.0075 + 0.003 * pick(k, 3), color, pick(k, 4) * TAU, 0.6, 0.0));
+                    }
+                }
+                Use::Nursery => {
+                    for i in 0..(sim.eggs(crate::genes::Kind::Ant) + 2).min(12) {
+                        let k = room * 16 + i;
+                        let at = lay(room, pick(k, 1) * 1.6 - 0.8, 0.002 + 0.008 * pick(k, 2));
+                        f.sparks[2].push(Spark::new(Look::Drop, at, 0.0058, tint(0xf4ecdc, 1.0), 0.0, 1.35, 0.0));
+                    }
+                }
+                Use::Queen => {
+                    let p = nest.room(room);
+                    let side = vec3(-p.z, 0.0, p.x).normalize();
+                    let sway = 0.25 * (self.time * 0.6).sin();
+                    f.ants.push(Creature { pos: [p.x, p.y, p.z, 0.088], dir: [side.x, 0.06 * sway, side.z, self.time * 0.06], tint: [0.0, 4.0, 0.0, self.lids(7.3, 0.0)] });
+                }
+                _ => {}
+            }
+        }
+    }
+
     /// What an animal sees from, and which way. `None` once it has died.
     pub fn gaze(&self, id: f64, sim: &Sim) -> Option<crate::pov::Gaze> {
         let ahead = self.facing.iter().find(|f| f.0 == id).map_or(AHEAD, |f| f.1);
@@ -1426,11 +1619,10 @@ impl Scene {
         let flat = |k: f32| vec3(ahead.x, ahead.y * k, ahead.z).normalize();
         let gaze = |at, dir, buried, pane| Some(crate::pov::Gaze { at, dir, sleep: nap, blink: blink(nap), buried, pane });
         match b.kind {
-            BugKind::Worm => {
+            BugKind::Ant => {
                 let pane = at_glass(p);
-                let at = p + ahead * worm_size(b) * 0.42 + Vec3::Y * 0.010;
-                let under = self.land.base(vec2(at.x, at.z)) - at.y;
-                let buried = if pane { 1.0 } else { smooth(-0.012, 0.004, under) };
+                let at = p + ahead * ant_size(b) * 0.42 + Vec3::Y * 0.010;
+                let buried = b.errand.below as u8 as f32;
                 let at = if buried > 0.5 { at.clamp_length_max(0.985) } else { keep(at, 0.014, 9.0) };
                 gaze(at, if pane { ahead } else { flat(0.5) }, buried, pane)
             }
@@ -1531,12 +1723,14 @@ impl Scene {
     }
 }
 
-/// Some worms tunnel right against the glass, where they can be watched.
+/// How much an ant's climb counts towards which way it faces.
+const TILT: f32 = 1.0;
+/// The nest runs right against the glass, where it can be watched.
 fn at_glass(p: Vec3) -> bool {
     p.length() > 0.965
 }
-fn worm_size(b: &Bug) -> f32 {
-    0.085 + 0.065 * smooth(0.05, 0.30, b.mass as f32)
+fn ant_size(b: &Bug) -> f32 {
+    0.040 + 0.012 * smooth(0.02, 0.14, b.mass as f32)
 }
 fn krill_size(k: &Krill) -> f32 {
     // Thrifty strains stay slighter.
@@ -1595,36 +1789,66 @@ mod tests {
     }
 
     #[test]
-    fn worms_keep_to_the_soil() {
-        let (mut pane, mut top, mut hidden) = (0, 0, 0);
-        for seed in 0..8 {
+    fn ants_fetch_litter_and_keep_to_the_nest() {
+        for seed in 0..6 {
             let mut sim = Sim::new(seed);
             let mut sc = Scene::new(seed);
-            sim.stock(crate::genes::Kind::Worm, 6);
-            let mut far = std::collections::HashMap::new();
-            for i in 0..3600 {
+            sim.litter = 4.0;
+            let Some(nest) = sc.land.nest.clone() else { continue };
+            let (mut below, mut out, mut home, mut worst) = (0, 0, 0, 0.0f32);
+            for i in 0..7200 {
+                let loads: Vec<bool> = sim.bugs.iter().map(|b| b.errand.load).collect();
                 sc.animate(&mut sim, 1.0 / 60.0, 1.0);
-                for b in sim.bugs.iter().filter(|b| b.kind == BugKind::Worm) {
+                for (b, was) in sim.bugs.iter().zip(loads).filter(|(b, _)| b.kind == BugKind::Ant) {
                     let p = to_globe(b.pos);
                     let g = sc.land.base(vec2(p.x, p.z));
-                    if at_glass(p) {
-                        pane += 1;
-                        assert!(p.y < g && p.length() < 0.99 && sc.land.field(vec2(p.x, p.z)) < 0.47, "{p:?} {g}");
+                    if b.errand.below {
+                        below += 1;
+                        assert!(p.y < g + 0.02 && p.length() < 1.0, "{p:?} {g}");
+                        home += (was && !b.errand.load) as usize;
+                        // Those on the move are in tunnels that are open.
+                        if i > 60 && at_glass(p) {
+                            assert!(sc.burrows.open_at(p + Vec3::Y * 0.006), "{seed} {i}: {:?}", b.errand.edge);
+                        }
                     } else {
-                        top += 1;
-                        hidden += (p.y < g - 0.02) as usize;
-                        assert!(p.y > g - 0.2);
-                    }
-                    let f = far.entry(b.lifespan.to_bits()).or_insert((p, 0.0f32));
-                    if i > 60 {
-                        f.1 = f.1.max(f.0.distance(p));
+                        out += 1;
+                        worst = worst.max(b.errand.out);
+                        assert!((p.y - g).abs() < 0.08, "{seed} {i}: {p:?} {g}");
                     }
                 }
             }
-            assert!(far.values().filter(|f| f.1 > 0.05).count() * 3 > far.len() * 2, "{seed}: {far:?}");
+            println!("{seed}: {home} leaves in two minutes, {below} below, {out} out, longest {worst:.0} s, {:.1} dug at {:.2}", sc.dug, nest.angle);
+            assert!(home >= 6 && below * 6 > out && out * 8 > below && worst < 111.0);
+            // At night they are all asleep below.
+            sim.day = 3.02;
+            (0..4200).for_each(|_| sc.animate(&mut sim, 1.0 / 60.0, 1.0));
+            let (ants, abed) = sim.bugs.iter().filter(|b| b.kind == BugKind::Ant).fold((0, 0), |n, b| (n.0 + 1, n.1 + (b.errand.below && b.sleep > 0.9) as usize));
+            assert!(abed * 10 >= ants * 9, "{seed}: {abed} of {ants}");
         }
-        println!("worms: {pane} at the glass, {top} in the bank, {hidden} of those under");
-        assert!(pane * 5 > top && top * 5 > pane && hidden * 10 > top && hidden * 10 < top * 9);
+    }
+
+    #[test]
+    fn the_nest_copes_with_ornaments() {
+        let mut sim = Sim::new(2);
+        let mut sc = Scene::new(2);
+        (0..900).for_each(|_| sc.animate(&mut sim, 1.0 / 60.0, 1.0));
+        let nest = sc.land.nest.clone().unwrap();
+        let q = nest.doors().next().unwrap().1;
+        sc.land.trinkets.push(Trinket { item: Item::Castle, at: vec2(q.x, q.z), turn: 0.0 });
+        sc.land.rearranged();
+        // One door shut is no matter; the ants use the others.
+        let now = sc.land.nest.clone().unwrap();
+        assert!(now.angle == nest.angle && now.doors().count() < nest.doors().count() && now.front().0 != 0);
+        (0..3600).for_each(|_| sc.animate(&mut sim, 1.0 / 60.0, 1.0));
+        assert!(sim.bugs.iter().any(|b| b.errand.below) && sim.bugs.iter().any(|b| b.kind == BugKind::Ant && !b.errand.below));
+        // With all of them shut they must move house.
+        for (_, q) in now.doors() {
+            sc.land.trinkets.push(Trinket { item: Item::Castle, at: vec2(q.x, q.z), turn: 0.0 });
+        }
+        sc.land.rearranged();
+        assert!(sc.land.nest.as_ref().is_none_or(|n| n.angle != nest.angle));
+        (0..3600).for_each(|_| sc.animate(&mut sim, 1.0 / 60.0, 1.0));
+        assert!(sim.bugs.iter().filter(|b| b.kind == BugKind::Ant).all(|b| to_globe(b.pos).is_finite()));
     }
 
     #[test]
@@ -1680,10 +1904,10 @@ mod tests {
     }
 
     #[test]
-    fn worms_leave_tunnels_that_flood() {
+    fn tunnels_flood_when_the_soil_is_wet() {
         let mut sim = Sim::new(2);
         let mut sc = Scene::new(2);
-        sim.stock(crate::genes::Kind::Worm, 8);
+        sim.stock(crate::genes::Kind::Ant, 8);
         (0..3600).for_each(|_| sc.animate(&mut sim, 1.0 / 60.0, 1.0));
         assert!(sc.burrows.to_text().contains("burrows") && sc.burrows.to_text().contains("furrows"));
         let dry = {
@@ -1694,6 +1918,11 @@ mod tests {
         sim.soil *= 0.9 / sim.moisture();
         (0..1800).for_each(|_| sc.animate(&mut sim, 1.0 / 60.0, 1.0));
         assert!(sc.frame(&sim).soil.0 > dry + 0.4);
+        // The ants have moved up out of the water, as far as they can.
+        let nest = sc.land.nest.clone().unwrap();
+        let top = Nest::rooms().filter(|r| Nest::open(*r, sc.dug as usize)).any(|r| sc.dry(&nest, r));
+        let wet = sim.bugs.iter().filter(|b| b.kind == BugKind::Ant && b.errand.below && b.errand.edge.is_none() && !sc.dry(&nest, b.errand.from)).count();
+        assert!(!top || wet < 4, "{wet}");
     }
 
     #[test]

@@ -14,7 +14,7 @@ pub struct Genes {
     /// Degrees above or below the wild kind's favourite temperature.
     pub warm: f64,
     /// 0 to 1. Krill: bigger gills. Insects: hardier in cold and flood.
-    /// Worms: hardier in drought and flood.
+    /// Ants: hardier in drought and flood.
     /// Plants: leaves that make do with less light.
     pub tough: f64,
     /// 0 to 1. Animals and waterweed: gets by on less food, but slower to
@@ -87,20 +87,20 @@ pub enum Kind {
     Weed,
     Moss,
     Fern,
-    Worm,
+    Ant,
 }
 impl Kind {
     /// Animals first, for showing. To index by kind, use `as usize`.
-    pub const ALL: [Kind; 7] = [Kind::Krill, Kind::Beetle, Kind::Firefly, Kind::Worm, Kind::Weed, Kind::Moss, Kind::Fern];
+    pub const ALL: [Kind; 7] = [Kind::Krill, Kind::Beetle, Kind::Firefly, Kind::Ant, Kind::Weed, Kind::Moss, Kind::Fern];
     /// The wild kind's favourite temperature.
     pub fn best(self) -> f64 {
-        [21.0, 23.0, 23.0, 21.0, 19.0, 23.0, 19.0][self as usize]
+        [21.0, 23.0, 23.0, 21.0, 19.0, 23.0, 22.0][self as usize]
     }
     /// What the two other traits are called.
     pub fn traits(self) -> [&'static str; 2] {
         match self {
             Kind::Krill => ["Gills", "Thrift"],
-            Kind::Beetle | Kind::Firefly | Kind::Worm => ["Hardy", "Thrift"],
+            Kind::Beetle | Kind::Firefly | Kind::Ant => ["Hardy", "Thrift"],
             Kind::Weed => ["Shade", "Thrift"],
             Kind::Moss | Kind::Fern => ["Shade", "Dry"],
         }
@@ -110,13 +110,13 @@ impl Kind {
         match self {
             Kind::Krill => "Gills: breathes thinner water. Thrift: needs less food. Both slow its growth.",
             Kind::Beetle | Kind::Firefly => "Hardy: stands cold and flood. Thrift: needs less food. Both slow its growth.",
-            Kind::Worm => "Hardy: stands drought and flood. Thrift: needs less food. Both slow its growth.",
+            Kind::Ant => "Hardy: stands drought and flood. Thrift: needs less food. Both slow its growth.",
             Kind::Weed => "Shade: grows in dim light. Thrift: needs fewer nutrients. Both cost some speed.",
             Kind::Moss | Kind::Fern => "Shade: grows in dim light. Dry: needs less water. Both cost some speed.",
         }
     }
     pub fn name(self) -> &'static str {
-        ["Krill", "Beetles", "Fireflies", "Waterweed", "Moss", "Ferns", "Worms"][self as usize]
+        ["Krill", "Beetles", "Fireflies", "Waterweed", "Moss", "Ferns", "Ants"][self as usize]
     }
     /// News of a clear change since `was`, if there is any.
     pub fn news(self, was: Genes, now: Genes) -> Option<String> {
@@ -129,7 +129,7 @@ impl Kind {
                 Kind::Krill => "krill with bigger gills, for thin water",
                 Kind::Beetle => "hardier beetles",
                 Kind::Firefly => "hardier fireflies",
-                Kind::Worm => "hardier worms",
+                Kind::Ant => "hardier ants",
                 Kind::Weed => "waterweed that grows in shade",
                 Kind::Moss => "moss that grows in shade",
                 Kind::Fern => "ferns that grow in shade",
@@ -139,7 +139,7 @@ impl Kind {
                 Kind::Krill => "krill that need less food",
                 Kind::Beetle => "beetles that need less food",
                 Kind::Firefly => "fireflies that need less food",
-                Kind::Worm => "worms that need less food",
+                Kind::Ant => "ants that need less food",
                 Kind::Weed => "waterweed that needs less food",
                 Kind::Moss => "moss that stands dry soil",
                 Kind::Fern => "ferns that stand dry soil",

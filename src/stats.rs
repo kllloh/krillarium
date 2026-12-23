@@ -207,16 +207,16 @@ pub fn card(sim: &Sim, scene: &Scene, s: Subject) -> Option<Card> {
         Subject::Bug(id) => {
             let b = sim.bugs.iter().find(|b| b.lifespan == id)?;
             let beetle = b.kind == BugKind::Beetle;
-            let worm = b.kind == BugKind::Worm;
+            let ant = b.kind == BugKind::Ant;
             let kin = b.kind.kind();
             let body = Body {
                 health: b.health,
-                fed: ramp(b.mass, 0.03, 0.18),
-                size: b.mass / 0.42,
+                fed: ramp(b.mass / b.kind.scale(), 0.03, 0.18),
+                size: b.mass / (0.42 * b.kind.scale()),
                 age: b.age,
                 lifespan: b.lifespan,
                 rest: b.rest,
-                ripe: b.mass / BUG_LAYS,
+                ripe: b.mass / (BUG_LAYS * b.kind.scale()),
                 asleep: b.sleep > 0.5,
                 hours: sim.hours_of(b.kind == BugKind::Firefly, id),
                 now: sim.day.fract() * 24.0,
@@ -228,25 +228,30 @@ pub fn card(sim: &Sim, scene: &Scene, s: Subject) -> Option<Card> {
                 _ if hot > 0.05 => Some("Too hot. Lower the heater."),
                 _ if wet > 0.05 => Some("The soil is flooding. Ease off the mist."),
                 _ if dry > 0.05 => Some("The soil is too dry. Add mist."),
-                _ if body.fed < 0.28 && b.age > 2.0 => Some(if beetle || worm { "Hungry. It needs fallen litter." } else { "Hungry. It needs more ferns." }),
+                _ if body.fed < 0.28 && b.age > 2.0 => Some(if beetle || ant { "Hungry. It needs fallen litter." } else { "Hungry. It needs more ferns." }),
                 _ if b.health < 0.6 => Some("Poorly, but on the mend."),
                 _ => None,
             };
             let calm = match () {
-                _ if worm && body.asleep => "Asleep in its burrow until morning.",
+                _ if ant && body.asleep => "Asleep in the nest until morning.",
                 _ if scene.at_home(b) => if beetle { "Asleep in the castle until morning." } else { "Asleep in the castle until dusk." },
                 _ if body.asleep => if beetle { "Asleep by a fern until morning." } else { "Asleep on a fern until dusk." },
                 _ if b.sleep < -0.1 => "Startled awake!",
                 _ if b.sleep > 0.02 => "Yawning, and off to bed.",
-                _ if worm && wet > 0.0 => "Its tunnels are filling with water.",
+                _ if ant && sim.moisture() > 0.80 => "The nest is filling with water.",
                 _ if body.old() => "Slowing down after a long life.",
-                _ if worm => "Tunnelling, and turning litter into good soil.",
+                _ if ant && b.errand.load && b.errand.below => "Taking a piece of leaf down to be composted.",
+                _ if ant && b.errand.load => "Carrying a piece of leaf home.",
+                _ if ant && b.errand.below => "Busy in the nest, turning litter into nutrients.",
+                _ if ant => "Out looking for fallen leaves.",
                 _ if !beetle && scene.darkness() > 0.5 => "Glowing to find company.",
                 _ if beetle => "Clearing up fallen litter.",
                 _ => "Sipping from the ferns.",
             };
-            let kind = ["Beetle", "Firefly", "Worm"][b.kind as usize];
-            Card { title: name(id), kind, sub: format!("{kind}, {}", body.stage("young")), rows: [body.rows(), heritage(kin, &b.genes)].concat(), line: trouble.unwrap_or(body.feeling().map_or(calm, |f| f.0)), happy: trouble.is_none() && body.feeling().is_none_or(|f| f.1) }
+            let kind = ["Beetle", "Firefly", "Ant"][b.kind as usize];
+            // What the whole nest gives back each day.
+            let nest = ant.then(|| row("Compost", format!("+{:.2}", sim.ant_yield()), (sim.ant_yield() / 0.5).min(1.0), true));
+            Card { title: name(id), kind, sub: format!("{kind}, {}", body.stage("young")), rows: body.rows().into_iter().chain(nest).chain(heritage(kin, &b.genes)).collect(), line: trouble.unwrap_or(body.feeling().map_or(calm, |f| f.0)), happy: trouble.is_none() && body.feeling().is_none_or(|f| f.1) }
         }
         Subject::Fern(_) | Subject::Weed(_) | Subject::Moss(_) => {
             let (kind, what, (title, sub), name) = match s {

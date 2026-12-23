@@ -5,6 +5,7 @@
 //! [`to_globe`] goes from the first to the second.
 
 use crate::shop::{Item, Trinket, MAX_TRINKETS};
+use crate::nest::Nest;
 use crate::sim::Rng;
 use macroquad::math::{vec2, vec3, Vec2, Vec3};
 use std::f32::consts::TAU;
@@ -162,6 +163,8 @@ pub struct Land {
     wild: Wild,
     /// The heart of the pond, where krill feel at home.
     pub pool: Vec2,
+    /// Where the ants live, if there is a place for them.
+    pub nest: Option<Nest>,
     /// The shapes creatures go round: one for each solid trinket.
     blocks: Vec<Stone>,
     /// Goes up whenever the trinkets change, so that models can be rebuilt.
@@ -184,7 +187,7 @@ struct Wild {
 impl Land {
     pub fn new(seed: u64) -> Self {
         let mut rng = Rng::new(seed ^ 0xA5A5);
-        let mut l = Land { seed, shift: rng.f() * 40.0, stones: vec![], ferns: vec![], weeds: vec![], shrooms: vec![], flowers: vec![], trinkets: vec![], shape: Shape::default(), wild: Wild::default(), pool: Self::spot(146.0, 136.0), blocks: vec![], rev: 0, ground_rev: 0 };
+        let mut l = Land { seed, shift: rng.f() * 40.0, stones: vec![], ferns: vec![], weeds: vec![], shrooms: vec![], flowers: vec![], trinkets: vec![], shape: Shape::default(), wild: Wild::default(), pool: Self::spot(146.0, 136.0), nest: None, blocks: vec![], rev: 0, ground_rev: 0 };
         // A few stones, some breaking the surface, each with a smaller friend.
         for (x, y, r, top) in [(124.0, 50.0, 17.0, 127.0), (150.0, 42.0, 11.0, 116.0), (66.0, 152.0, 17.0, 129.0), (84.0, 166.0, 9.0, 112.0), (160.0, 130.0, 14.0, 80.0), (102.0, 166.0, 11.0, 92.0), (146.0, 144.0, 8.0, 70.0f32)] {
             let (x, y) = (x + rng.range(-5.0, 5.0), y + rng.range(-5.0, 5.0));
@@ -243,6 +246,7 @@ impl Land {
         }
         let heights = (0..GRID * GRID).map(|i| l.raw(Self::node(i))).collect();
         l.wild = Wild { stones: l.stones.clone(), ferns: l.ferns.clone(), weeds: l.weeds.clone(), shrooms: l.shrooms.clone(), flowers: l.flowers.clone(), heights };
+        l.nest = Nest::find(&l, None);
         l
     }
 
@@ -256,6 +260,14 @@ impl Land {
                 Stone { id: 0, at: vec3(t.at.x, self.base(t.at), t.at.y), r: i.foot * 0.95, tall: i.tall * 1.05 }
             })
             .collect();
+        self.nest = Nest::find(self, self.nest.as_ref().map(|n| n.angle));
+    }
+    /// Put the nest back where it was in a saved tank. Call `resettle` next,
+    /// which moves it if that will not do.
+    pub fn settle_nest(&mut self, was: Option<f32>) {
+        if let (Some(n), Some(a)) = (&mut self.nest, was) {
+            n.angle = a;
+        }
     }
     /// The place of a grid point.
     fn node(i: usize) -> Vec2 {
@@ -393,9 +405,9 @@ impl Land {
             (0..32).map(|a| q + Vec2::from_angle(a as f32 / 32.0 * std::f32::consts::TAU) * r as f32 * 0.0125).find(|p| self.fits(item, *p, moving))
         })
     }
-    /// Is this spot under a trinket? Plants there are hidden.
+    /// Is this spot under a trinket or an anthill? Plants there are hidden.
     pub fn covered(&self, q: Vec2) -> bool {
-        self.trinkets.iter().any(|t| {
+        self.nest.as_ref().is_some_and(|n| n.doors().any(|(_, d)| q.distance(vec2(d.x, d.z)) < 0.045)) || self.trinkets.iter().any(|t| {
             let i = t.item.info();
             q.distance(t.at) < i.foot * if i.solid { 0.95 } else { 0.6 }
         })

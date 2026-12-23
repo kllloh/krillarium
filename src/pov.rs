@@ -47,7 +47,7 @@ pub fn rank(sim: &Sim, id: f64) -> Option<usize> {
     sim.bugs.iter().find(|b| b.lifespan == id).map(|b| match b.kind {
         BugKind::Beetle => 1,
         BugKind::Firefly => 2,
-        BugKind::Worm => 3,
+        BugKind::Ant => 3,
     })
 }
 

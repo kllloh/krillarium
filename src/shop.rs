@@ -90,7 +90,7 @@ pub const STOCK: [(Kind, usize, &str, f64, &str); 4] = [
     (Kind::Krill, 5, "5 krill", 10.0, "Wild krill to restock the pond."),
     (Kind::Beetle, 3, "3 beetles", 8.0, "They tidy up fallen litter."),
     (Kind::Firefly, 3, "3 fireflies", 8.0, "They need ferns, and glow at night."),
-    (Kind::Worm, 3, "3 worms", 8.0, "They loosen and feed the soil."),
+    (Kind::Ant, 6, "6 ants", 8.0, "They compost litter in their nest."),
 ];
 
 /// One decoration standing in the globe.
